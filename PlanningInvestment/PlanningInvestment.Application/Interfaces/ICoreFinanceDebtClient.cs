@@ -59,6 +59,24 @@ public interface ICoreFinanceDebtClient
     Task ReleasePaymentAsync(Guid debtId, Guid paymentId);
 
     /// <summary>
+    ///     Stores a schedule version in place of the pending installments. (EN)<br />
+    ///     Lưu một phiên bản lịch thay cho các kỳ chờ. (VI)
+    /// </summary>
+    Task<CoreFinanceSchedule> ReplaceScheduleAsync(Guid debtId, int version, CoreFinanceScheduleRequest request);
+
+    /// <summary>
+    ///     Gets the installments of the debt. (EN)<br />
+    ///     Lấy các kỳ của khoản. (VI)
+    /// </summary>
+    Task<IReadOnlyList<CoreFinanceInstallment>> GetInstallmentsAsync(Guid debtId);
+
+    /// <summary>
+    ///     Changes one pending installment. (EN)<br />
+    ///     Chỉnh một kỳ chờ. (VI)
+    /// </summary>
+    Task<CoreFinanceInstallment> AdjustInstallmentAsync(Guid debtId, Guid installmentId, CoreFinanceAdjustment adjustment);
+
+    /// <summary>
     ///     Writes the labels shown on the installments. (EN)<br />
     ///     Ghi nhãn hiện trên các kỳ. (VI)
     /// </summary>
@@ -106,6 +124,12 @@ public static class CoreFinanceDebtValues
     ///     Giao dịch được tạo cho khoản nợ. (VI)
     /// </summary>
     public const string OriginCreated = "created";
+
+    /// <summary>
+    ///     Status of an installment that is not processed yet. (EN)<br />
+    ///     Trạng thái của kỳ chưa xử lý. (VI)
+    /// </summary>
+    public const string InstallmentPending = "Pending";
 
     /// <summary>
     ///     Calendar day of the contract, in UTC+7. (EN)<br />
@@ -170,6 +194,54 @@ public sealed record CoreFinancePaymentRequest(
 ///     Giao dịch của thanh toán ở CoreFinance. (VI)
 /// </summary>
 public sealed record CoreFinancePayment(Guid TransactionId, DateOnly PaymentDate);
+
+/// <summary>
+///     Amounts of a new installment. (EN)<br />
+///     Số tiền của một kỳ mới. (VI)
+/// </summary>
+public sealed record CoreFinanceInstallmentAmounts(decimal Principal, decimal Interest);
+
+/// <summary>
+///     Body of a schedule call. (EN)<br />
+///     Body của lời gọi lịch. (VI)
+/// </summary>
+public sealed record CoreFinanceScheduleRequest(
+    string Direction,
+    string? FirstDueDate,
+    string DebtName,
+    string? DebtCounterparty,
+    IReadOnlyList<CoreFinanceInstallmentAmounts> Installments);
+
+/// <summary>
+///     Installment held by CoreFinance. (EN)<br />
+///     Kỳ ở CoreFinance. (VI)
+/// </summary>
+public sealed record CoreFinanceInstallment(
+    Guid Id,
+    int ScheduleVersion,
+    int InstallmentNo,
+    DateOnly DueDate,
+    decimal Principal,
+    decimal Interest,
+    decimal Amount,
+    bool IsAdjusted,
+    string Status,
+    bool CancelledBySettlement,
+    decimal? OriginalPrincipal = null,
+    decimal? OriginalInterest = null,
+    string? AdjustmentReason = null);
+
+/// <summary>
+///     Schedule version held by CoreFinance. (EN)<br />
+///     Phiên bản lịch ở CoreFinance. (VI)
+/// </summary>
+public sealed record CoreFinanceSchedule(int Version, IReadOnlyList<CoreFinanceInstallment> Installments);
+
+/// <summary>
+///     Body of an installment change. (EN)<br />
+///     Body của việc chỉnh kỳ. (VI)
+/// </summary>
+public sealed record CoreFinanceAdjustment(decimal Principal, decimal Interest, string Reason);
 
 /// <summary>
 ///     Labels of a debt. (EN)<br />

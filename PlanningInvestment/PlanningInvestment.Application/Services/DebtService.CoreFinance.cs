@@ -79,6 +79,9 @@ public sealed partial class DebtService
             case DebtPendingOperation.Cancelling or DebtPendingOperation.Settling or DebtPendingOperation.Restoring:
                 await payments.FinishAsync(debtId);
                 break;
+            case DebtPendingOperation.Scheduling:
+                await schedules.FinishAsync(debtId);
+                break;
             case DebtPendingOperation.None when debt.Status == DebtStatus.Provisioning:
                 await DisburseAsync(debtId,
                     JsonSerializer.Deserialize<CoreFinanceDisbursementRequest>(debt.PendingDisbursementRequest!)!);

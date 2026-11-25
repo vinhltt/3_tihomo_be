@@ -22,7 +22,7 @@ namespace PlanningInvestment.Application.Services;
 ///     nên khi sập vẫn còn dấu để đồng bộ lại hoàn tất. Lời gọi không hủy theo request.
 /// </remarks>
 public sealed partial class DebtService(IUnitOfWork unitOfWork, IDebtRepository debts, ICoreFinanceDebtClient coreFinance,
-    IDebtPaymentCancellationService payments) : IDebtService
+    IDebtPaymentCancellationService payments, IDebtScheduleService schedules) : IDebtService
 {
     private IQueryable<DebtPayment> Payments => unitOfWork.Repository<DebtPayment, Guid>().GetNoTrackingEntities();
 

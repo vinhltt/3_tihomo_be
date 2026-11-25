@@ -58,6 +58,19 @@ public sealed class CoreFinanceDebtClient(HttpClient http) : ICoreFinanceDebtCli
         SendAsync(HttpMethod.Post, $"{debtId}/payments/{paymentId}/release");
 
     /// <inheritdoc />
+    public Task<CoreFinanceSchedule> ReplaceScheduleAsync(Guid debtId, int version, CoreFinanceScheduleRequest request) =>
+        ReadAsync<CoreFinanceSchedule>(HttpMethod.Post, $"{debtId}/schedules/{version}", request);
+
+    /// <inheritdoc />
+    public Task<IReadOnlyList<CoreFinanceInstallment>> GetInstallmentsAsync(Guid debtId) =>
+        ReadAsync<IReadOnlyList<CoreFinanceInstallment>>(HttpMethod.Get, $"{debtId}/installments");
+
+    /// <inheritdoc />
+    public Task<CoreFinanceInstallment> AdjustInstallmentAsync(Guid debtId, Guid installmentId,
+        CoreFinanceAdjustment adjustment) =>
+        ReadAsync<CoreFinanceInstallment>(HttpMethod.Put, $"{debtId}/installments/{installmentId}", adjustment);
+
+    /// <inheritdoc />
     public Task UpdateLabelsAsync(Guid debtId, CoreFinanceLabels labels) =>
         SendAsync(HttpMethod.Put, $"{debtId}/labels", labels);
 

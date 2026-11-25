@@ -61,6 +61,18 @@ public static class DebtErrorCodes
     public const string AlreadyLinked = "already_linked";
 
     /// <summary>
+    ///     The debt already has a schedule. (EN)<br />
+    ///     Khoản nợ đã có lịch. (VI)
+    /// </summary>
+    public const string ScheduleExists = "DEBT_SCHEDULE_EXISTS";
+
+    /// <summary>
+    ///     The schedule is not the one the caller saw. (EN)<br />
+    ///     Lịch không còn là lịch nơi gọi đã thấy. (VI)
+    /// </summary>
+    public const string ScheduleChanged = "DEBT_SCHEDULE_CHANGED";
+
+    /// <summary>
     ///     CoreFinance gave no clear answer. (EN)<br />
     ///     CoreFinance không trả lời rõ ràng. (VI)
     /// </summary>
@@ -169,6 +181,22 @@ public sealed class DebtRuleException(DebtRuleFailure failure, string code, stri
     public static DebtRuleException AlreadyLinked() =>
         new(DebtRuleFailure.Conflict, DebtErrorCodes.AlreadyLinked,
             "The transaction or the installment already has a payment / Giao dịch hoặc kỳ này đã có thanh toán");
+
+    /// <summary>
+    ///     The debt already has a schedule. (EN)<br />
+    ///     Khoản nợ đã có lịch. (VI)
+    /// </summary>
+    public static DebtRuleException ScheduleExists() =>
+        new(DebtRuleFailure.Conflict, DebtErrorCodes.ScheduleExists,
+            "The debt already has a schedule; recalculate its remaining installments instead / Khoản nợ đã có lịch; hãy dùng tính lại các kỳ còn lại");
+
+    /// <summary>
+    ///     The schedule is not the one the caller saw. (EN)<br />
+    ///     Lịch không còn là lịch nơi gọi đã thấy. (VI)
+    /// </summary>
+    public static DebtRuleException ScheduleChanged() =>
+        new(DebtRuleFailure.Conflict, DebtErrorCodes.ScheduleChanged,
+            "The schedule changed meanwhile; load it again / Lịch đã thay đổi; hãy tải lại");
 
     /// <summary>
     ///     Refuses a cancellation that came too early. (EN)<br />
