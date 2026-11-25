@@ -26,7 +26,11 @@ public class AutoMapperProfile : Profile
         CreateMap<Account, AccountSelectionViewModel>().ReverseMap();
         CreateMap<Transaction, TransactionCreateRequest>().ReverseMap();
         CreateMap<Transaction, TransactionUpdateRequest>().ReverseMap();
-        CreateMap<Transaction, TransactionViewModel>().ReverseMap();
+        // Debt flags are null for ordinary rows so their payload omits them; JSON drops only null.
+        CreateMap<Transaction, TransactionViewModel>()
+            .ForMember(dest => dest.DebtLinkPermanent,
+                opt => opt.MapFrom(src => src.DebtId != null ? (bool?)src.DebtLinkPermanent : null))
+            .ReverseMap();
         CreateMap<ExpectedTransaction, ExpectedTransactionCreateRequest>().ReverseMap()
             .ForMember(dest => dest.UserId, opt => opt.Ignore());
         CreateMap<ExpectedTransaction, ExpectedTransactionUpdateRequest>();
@@ -50,7 +54,9 @@ public class AutoMapperProfile : Profile
                 opt => opt.MapFrom(src => src.Status == ExpectedTransactionStatus.Pending &&
                                          src.ExpectedDate.Date < todayUtc7 ? 4 : (int)src.Status))
             .ForMember(dest => dest.DaysUntilDue,
-                opt => opt.MapFrom(src => (src.ExpectedDate.Date - todayUtc7).Days));
+                opt => opt.MapFrom(src => (src.ExpectedDate.Date - todayUtc7).Days))
+            .ForMember(dest => dest.CancelledBySettlement,
+                opt => opt.MapFrom(src => src.DebtId != null ? (bool?)src.CancelledBySettlement : null));
         CreateMap<RecurringTransactionTemplate, RecurringTransactionTemplateCreateRequest>().ReverseMap();
         // (EN) Omitted schedule/required fields retain their stored values. Optional EndDate/Description/Category/Notes/
         // CronExpression use full-form clear-on-omission semantics because the Nuxt form omits empty values.

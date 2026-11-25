@@ -148,4 +148,64 @@ public class ExpectedTransactionViewModel : BaseViewModel<Guid>
     ///     ExpectedDate trừ hôm nay UTC+7 theo số ngày lịch; giá trị âm biểu thị ngày hạn đã qua. (VI)
     /// </summary>
     public int DaysUntilDue { get; set; }
+
+    /// <summary>
+    ///     The ID of the debt this installment belongs to; null for an ordinary expected transaction. (EN)<br />
+    ///     ID của khoản nợ mà kỳ trả góp thuộc về; null với giao dịch dự kiến thường. (VI)
+    /// </summary>
+    public Guid? DebtId { get; set; }
+
+    /// <summary>
+    ///     The version of the debt schedule this installment belongs to (optional). (EN)<br />
+    ///     Version lịch trả nợ mà kỳ này thuộc về (tùy chọn). (VI)
+    /// </summary>
+    public int? DebtScheduleVersion { get; set; }
+
+    /// <summary>
+    ///     The installment number within the debt schedule version (optional). (EN)<br />
+    ///     Số thứ tự kỳ trong version lịch trả nợ (tùy chọn). (VI)
+    /// </summary>
+    public int? DebtInstallmentNo { get; set; }
+
+    /// <summary>
+    ///     The current principal part of the installment (optional). (EN)<br />
+    ///     Phần gốc hiện tại của kỳ (tùy chọn). (VI)
+    /// </summary>
+    public decimal? PrincipalAmount { get; set; }
+
+    /// <summary>
+    ///     The current interest part of the installment (optional). (EN)<br />
+    ///     Phần lãi hiện tại của kỳ (tùy chọn). (VI)
+    /// </summary>
+    public decimal? InterestAmount { get; set; }
+
+    /// <summary>
+    ///     The principal part before the first adjustment (optional). (EN)<br />
+    ///     Phần gốc trước lần điều chỉnh đầu tiên (tùy chọn). (VI)
+    /// </summary>
+    public decimal? OriginalPrincipalAmount { get; set; }
+
+    /// <summary>
+    ///     The interest part before the first adjustment (optional). (EN)<br />
+    ///     Phần lãi trước lần điều chỉnh đầu tiên (tùy chọn). (VI)
+    /// </summary>
+    public decimal? OriginalInterestAmount { get; set; }
+
+    /// <summary>
+    ///     Indicates if the installment was cancelled by settling the debt; null for an ordinary expected transaction. (EN)<br />
+    ///     Cho biết kỳ có bị hủy do tất toán khoản nợ hay không; null với giao dịch dự kiến thường. (VI)
+    /// </summary>
+    public bool? CancelledBySettlement { get; set; }
+
+    /// <summary>
+    ///     The debt name shown in reminders (optional). (EN)<br />
+    ///     Tên khoản nợ hiển thị khi nhắc hạn (tùy chọn). (VI)
+    /// </summary>
+    public string? DebtName { get; set; }
+
+    /// <summary>
+    ///     The debt counterparty shown in reminders (optional). (EN)<br />
+    ///     Đối tác của khoản nợ hiển thị khi nhắc hạn (tùy chọn). (VI)
+    /// </summary>
+    public string? DebtCounterparty { get; set; }
 }

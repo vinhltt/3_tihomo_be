@@ -114,6 +114,74 @@ public class ExpectedTransaction : UserOwnedEntity<Guid>
     public DateTime? ProcessedAt { get; set; }
 
     /// <summary>
+    ///     Identifier of the debt this installment belongs to, owned by another service so not a foreign key; null for an
+    ///     ordinary expected transaction (EN)
+    ///     Định danh khoản nợ của kỳ trả góp, thuộc service khác nên không phải khóa ngoại; null với giao dịch dự kiến
+    ///     thường (VI)
+    /// </summary>
+    public Guid? DebtId { get; set; }
+
+    /// <summary>
+    ///     Version of the debt schedule this installment belongs to (EN)
+    ///     Version lịch trả nợ mà kỳ này thuộc về (VI)
+    /// </summary>
+    public int? DebtScheduleVersion { get; set; }
+
+    /// <summary>
+    ///     Installment number within the debt schedule version (EN)
+    ///     Số thứ tự kỳ trong version lịch trả nợ (VI)
+    /// </summary>
+    public int? DebtInstallmentNo { get; set; }
+
+    /// <summary>
+    ///     Current principal part of the installment; the expected amount is always principal plus interest (EN)
+    ///     Phần gốc hiện tại của kỳ; số tiền dự kiến luôn bằng gốc cộng lãi (VI)
+    /// </summary>
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? PrincipalAmount { get; set; }
+
+    /// <summary>
+    ///     Current interest part of the installment (EN)
+    ///     Phần lãi hiện tại của kỳ (VI)
+    /// </summary>
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? InterestAmount { get; set; }
+
+    /// <summary>
+    ///     Principal part before the first adjustment (EN)
+    ///     Phần gốc trước lần điều chỉnh đầu tiên (VI)
+    /// </summary>
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? OriginalPrincipalAmount { get; set; }
+
+    /// <summary>
+    ///     Interest part before the first adjustment (EN)
+    ///     Phần lãi trước lần điều chỉnh đầu tiên (VI)
+    /// </summary>
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? OriginalInterestAmount { get; set; }
+
+    /// <summary>
+    ///     Whether the installment was cancelled by settling the debt, so it can be restored (EN)
+    ///     Kỳ có bị hủy do tất toán khoản nợ hay không, để có thể khôi phục (VI)
+    /// </summary>
+    public bool CancelledBySettlement { get; set; }
+
+    /// <summary>
+    ///     Debt name shown in reminders (EN)
+    ///     Tên khoản nợ hiển thị khi nhắc hạn (VI)
+    /// </summary>
+    [MaxLength(200)]
+    public string? DebtName { get; set; }
+
+    /// <summary>
+    ///     Debt counterparty shown in reminders (EN)
+    ///     Đối tác của khoản nợ hiển thị khi nhắc hạn (VI)
+    /// </summary>
+    [MaxLength(200)]
+    public string? DebtCounterparty { get; set; }
+
+    /// <summary>
     ///     Navigation property: link to recurring transaction template (EN)
     ///     Thuộc tính điều hướng: liên kết với mẫu giao dịch định kỳ (VI)
     /// </summary>

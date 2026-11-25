@@ -156,6 +156,38 @@ public class Transaction : UserOwnedEntity<Guid>
     public double? No { get; set; }
 
     /// <summary>
+    ///     Identifier of the related debt, owned by another service so not a foreign key (EN)<br />
+    ///     Định danh khoản nợ liên quan, thuộc service khác nên không phải khóa ngoại (VI)
+    /// </summary>
+    public Guid? DebtId { get; set; }
+
+    /// <summary>
+    ///     Payment or debt identifier holding this transaction; not null means the transaction is locked (EN)<br />
+    ///     Định danh thanh toán hoặc khoản nợ đang giữ giao dịch; khác null nghĩa là giao dịch đang bị khóa (VI)
+    /// </summary>
+    public Guid? DebtLinkId { get; set; }
+
+    /// <summary>
+    ///     What the debt link represents: payment or disbursement (EN)<br />
+    ///     Ý nghĩa của liên kết nợ: thanh toán hoặc giải ngân (VI)
+    /// </summary>
+    public DebtLinkKind? DebtLinkKind { get; set; }
+
+    /// <summary>
+    ///     Immutable reference set only when the system creates the transaction for a debt; unique per owner even after
+    ///     soft delete (EN)<br />
+    ///     Tham chiếu bất biến chỉ được đặt khi hệ thống tạo giao dịch cho khoản nợ; duy nhất theo chủ sở hữu kể cả sau
+    ///     khi xóa mềm (VI)
+    /// </summary>
+    public Guid? DebtCreationRef { get; set; }
+
+    /// <summary>
+    ///     Whether the link is locked permanently because the debt is closed (EN)<br />
+    ///     Liên kết có bị khóa vĩnh viễn do khoản nợ đã đóng hay không (VI)
+    /// </summary>
+    public bool DebtLinkPermanent { get; set; }
+
+    /// <summary>
     ///     Navigation property: link to account (EN)<br />
     ///     Thuộc tính điều hướng: liên kết với tài khoản (VI)
     /// </summary>

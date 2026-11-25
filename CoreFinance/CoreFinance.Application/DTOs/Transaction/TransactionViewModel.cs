@@ -140,4 +140,34 @@ public class TransactionViewModel : BaseViewModel<Guid>
     ///     Số thứ tự để sắp xếp giao dịch, hỗ trợ giá trị phân số để chèn giữa các bản ghi hiện có (VI)
     /// </summary>
     public double? No { get; set; }
+
+    /// <summary>
+    ///     The ID of the related debt; null for an ordinary transaction. (EN)<br />
+    ///     ID của khoản nợ liên quan; null với giao dịch thường. (VI)
+    /// </summary>
+    public Guid? DebtId { get; set; }
+
+    /// <summary>
+    ///     The ID of the payment or debt holding the transaction; not null means the transaction is locked. (EN)<br />
+    ///     ID của thanh toán hoặc khoản nợ đang giữ giao dịch; khác null nghĩa là giao dịch đang bị khóa. (VI)
+    /// </summary>
+    public Guid? DebtLinkId { get; set; }
+
+    /// <summary>
+    ///     What the debt link represents: payment or disbursement (optional). (EN)<br />
+    ///     Ý nghĩa của liên kết nợ: thanh toán hoặc giải ngân (tùy chọn). (VI)
+    /// </summary>
+    public DebtLinkKind? DebtLinkKind { get; set; }
+
+    /// <summary>
+    ///     The reference set only when the system created the transaction for a debt (optional). (EN)<br />
+    ///     Tham chiếu chỉ có khi hệ thống tạo giao dịch cho khoản nợ (tùy chọn). (VI)
+    /// </summary>
+    public Guid? DebtCreationRef { get; set; }
+
+    /// <summary>
+    ///     Indicates if the debt link is locked permanently; null when the transaction has no related debt. (EN)<br />
+    ///     Cho biết liên kết nợ có bị khóa vĩnh viễn hay không; null khi giao dịch không có khoản nợ liên quan. (VI)
+    /// </summary>
+    public bool? DebtLinkPermanent { get; set; }
 }
