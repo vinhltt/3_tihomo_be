@@ -46,5 +46,11 @@ public enum DebtType
     ///     Other type of debt. (EN)<br />
     ///     Loại nợ khác. (VI)
     /// </summary>
-    Other
+    Other,
+
+    /// <summary>
+    ///     Money lent to another person. (EN)<br />
+    ///     Tiền cho người khác vay. (VI)
+    /// </summary>
+    PersonalLending
 }

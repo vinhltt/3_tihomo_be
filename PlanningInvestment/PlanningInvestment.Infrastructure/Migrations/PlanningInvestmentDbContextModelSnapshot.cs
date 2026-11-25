@@ -17,7 +17,7 @@ namespace PlanningInvestment.Infrastructure.Migrations
         {
 #pragma warning disable 612, 618
             modelBuilder
-                .HasAnnotation("ProductVersion", "9.0.4")
+                .HasAnnotation("ProductVersion", "10.0.12")
                 .HasAnnotation("Relational:MaxIdentifierLength", 63);
 
             NpgsqlModelBuilderExtensions.UseIdentityByDefaultColumns(modelBuilder);
@@ -34,6 +34,11 @@ namespace PlanningInvestment.Infrastructure.Migrations
                         .HasColumnType("character varying(100)")
                         .HasColumnName("account_number");
 
+                    b.Property<string>("Counterparty")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("counterparty");
+
                     b.Property<string>("CreateBy")
                         .HasColumnType("text")
                         .HasColumnName("create_by");
@@ -41,11 +46,6 @@ namespace PlanningInvestment.Infrastructure.Migrations
                     b.Property<DateTime?>("CreatedAt")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("created_at");
-
-                    b.Property<string>("Creditor")
-                        .HasMaxLength(200)
-                        .HasColumnType("character varying(200)")
-                        .HasColumnName("creditor");
 
                     b.Property<decimal>("CurrentBalance")
                         .HasColumnType("decimal(18,2)")
@@ -60,9 +60,25 @@ namespace PlanningInvestment.Infrastructure.Migrations
                         .HasColumnType("character varying(500)")
                         .HasColumnName("description");
 
+                    b.Property<int>("Direction")
+                        .HasColumnType("integer")
+                        .HasColumnName("direction");
+
+                    b.Property<int?>("DisbursementOrigin")
+                        .HasColumnType("integer")
+                        .HasColumnName("disbursement_origin");
+
+                    b.Property<Guid?>("DisbursementTransactionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("disbursement_transaction_id");
+
                     b.Property<DateTime?>("DueDate")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("due_date");
+
+                    b.Property<decimal>("InitialBalance")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("initial_balance");
 
                     b.Property<decimal?>("InterestRate")
                         .HasColumnType("decimal(5,2)")
@@ -75,6 +91,12 @@ namespace PlanningInvestment.Infrastructure.Migrations
                     b.Property<string>("IsDeleted")
                         .HasColumnType("text")
                         .HasColumnName("is_deleted");
+
+                    b.Property<bool>("LabelsSyncPending")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("labels_sync_pending");
 
                     b.Property<decimal?>("MinimumPayment")
                         .HasColumnType("decimal(18,2)")
@@ -95,6 +117,34 @@ namespace PlanningInvestment.Infrastructure.Migrations
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("original_amount");
 
+                    b.Property<string>("PendingDisbursementRequest")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("pending_disbursement_request");
+
+                    b.Property<int>("PendingOperation")
+                        .HasColumnType("integer")
+                        .HasColumnName("pending_operation");
+
+                    b.Property<string>("PendingScheduleRequest")
+                        .HasColumnType("jsonb")
+                        .HasColumnName("pending_schedule_request");
+
+                    b.Property<int?>("ScheduleMethod")
+                        .HasColumnType("integer")
+                        .HasColumnName("schedule_method");
+
+                    b.Property<int>("ScheduleVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("schedule_version");
+
+                    b.Property<DateOnly>("StartDate")
+                        .HasColumnType("date")
+                        .HasColumnName("start_date");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer")
+                        .HasColumnName("status");
+
                     b.Property<DateTime?>("TargetPayoffDate")
                         .HasColumnType("timestamp with time zone")
                         .HasColumnName("target_payoff_date");
@@ -111,6 +161,12 @@ namespace PlanningInvestment.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("user_id");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id")
                         .HasName("pk_debts");
 
@@ -118,6 +174,127 @@ namespace PlanningInvestment.Infrastructure.Migrations
                         .HasDatabaseName("ix_debts_id");
 
                     b.ToTable("debts", (string)null);
+                });
+
+            modelBuilder.Entity("PlanningInvestment.Domain.Entities.DebtPayment", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid?>("AccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("account_id");
+
+                    b.Property<int?>("CancelledFromStatus")
+                        .HasColumnType("integer")
+                        .HasColumnName("cancelled_from_status");
+
+                    b.Property<Guid>("ClientIdempotencyKey")
+                        .HasColumnType("uuid")
+                        .HasColumnName("client_idempotency_key");
+
+                    b.Property<bool>("CountedInInitialBalance")
+                        .HasColumnType("boolean")
+                        .HasColumnName("counted_in_initial_balance");
+
+                    b.Property<string>("CreateBy")
+                        .HasColumnType("text")
+                        .HasColumnName("create_by");
+
+                    b.Property<DateTime?>("CreatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<Guid>("DebtId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("debt_id");
+
+                    b.Property<Guid?>("ExpectedTransactionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("expected_transaction_id");
+
+                    b.Property<decimal>("Interest")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("interest");
+
+                    b.Property<string>("IsDeleted")
+                        .HasColumnType("text")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<DateOnly?>("PaymentDate")
+                        .HasColumnType("date")
+                        .HasColumnName("payment_date");
+
+                    b.Property<int?>("PendingOperation")
+                        .HasColumnType("integer")
+                        .HasColumnName("pending_operation");
+
+                    b.Property<decimal>("Principal")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("principal");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer")
+                        .HasColumnName("status");
+
+                    b.Property<Guid?>("TransactionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("transaction_id");
+
+                    b.Property<string>("UpdateBy")
+                        .HasColumnType("text")
+                        .HasColumnName("update_by");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp with time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
+                    b.HasKey("Id")
+                        .HasName("pk_debt_payments");
+
+                    b.HasIndex("Id")
+                        .HasDatabaseName("ix_debt_payments_id");
+
+                    b.HasIndex("DebtId", "Status")
+                        .HasDatabaseName("ix_debt_payments_debt_status");
+
+                    b.HasIndex("UserId", "ClientIdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_debt_payments_user_client_key");
+
+                    b.HasIndex("UserId", "ExpectedTransactionId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_debt_payments_user_expected_transaction")
+                        .HasFilter("status <> 3");
+
+                    b.HasIndex("UserId", "TransactionId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_debt_payments_user_transaction")
+                        .HasFilter("status <> 3");
+
+                    b.ToTable("debt_payments", (string)null);
+                });
+
+            modelBuilder.Entity("PlanningInvestment.Domain.Entities.DebtPayment", b =>
+                {
+                    b.HasOne("PlanningInvestment.Domain.Entities.Debt", null)
+                        .WithMany()
+                        .HasForeignKey("DebtId")
+                        .OnDelete(DeleteBehavior.Restrict)
+                        .IsRequired()
+                        .HasConstraintName("fk_debt_payments_debts_debt_id");
                 });
 #pragma warning restore 612, 618
         }

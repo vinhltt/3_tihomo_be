@@ -1,6 +1,11 @@
 using Microsoft.EntityFrameworkCore;
 using PlanningInvestment.Api;
+using PlanningInvestment.Api.Extensions;
+using PlanningInvestment.Domain.BaseRepositories;
+using PlanningInvestment.Domain.UnitOfWorks;
 using PlanningInvestment.Infrastructure;
+using PlanningInvestment.Infrastructure.Repositories;
+using PlanningInvestment.Infrastructure.UnitOfWorks;
 using Shared.EntityFramework.Services;
 
 async Task MigrateDatabaseWithLockAsync(IHost host)
@@ -74,6 +79,16 @@ builder.Services.AddDbContext<PlanningInvestmentDbContext>(options =>
     options.UseNpgsql(builder.Configuration.GetConnectionString(PlanningInvestmentDbContext.DEFAULT_CONNECTION_STRING))
            .UseSnakeCaseNamingConvention());
 
+// Add controllers, default-deny authentication and owner-scoped data access
+// Thêm controller, xác thực mặc định từ chối và truy cập dữ liệu theo chủ sở hữu
+builder.Services.AddControllers();
+builder.Services.AddHttpContextAccessor();
+builder.Services.AddOwnerAuthentication(builder.Configuration);
+builder.Services.AddScoped<ICurrentUserContext, CurrentUserContext>();
+builder.Services.AddScoped(typeof(IBaseRepository<,>), typeof(BaseRepository<,>));
+builder.Services.AddScoped<IDebtRepository, DebtRepository>();
+builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
+
 // Add health checks with DbContext
 // Thêm kiểm tra sức khỏe với DbContext
 builder.Services.AddHealthChecks()
@@ -85,9 +100,13 @@ var app = builder.Build();
 if (app.Environment.IsDevelopment()) app.MapOpenApi();
 
 app.UseHttpsRedirection();
+app.UseAuthentication();
+app.UseAuthorization();
 
 // Add health check endpoint
-app.MapHealthChecks("/health");
+app.MapHealthChecks("/health").AllowAnonymous();
+
+app.MapControllers();
 
 // ✅ Migrate database on startup
 // Tự động migrate database khi khởi động
@@ -110,9 +129,16 @@ app.MapGet("/weatherforecast", () =>
             .ToArray();
         return forecast;
     })
-    .WithName("GetWeatherForecast");
+    .WithName("GetWeatherForecast")
+    .AllowAnonymous();
 
 app.Run();
+
+/// <summary>
+///     Entry point, visible to the host tests. (EN)<br />
+///     Điểm vào, để test host truy cập được. (VI)
+/// </summary>
+public partial class Program;
 
 namespace PlanningInvestment.Api
 {

@@ -111,7 +111,7 @@ start() { # name project port env... -- all env passed as VAR=value arguments
 }
 start identity     Identity/Identity.Api/Identity.Api.csproj                                   5001 ASPNETCORE_ENVIRONMENT=Development "${JWT_ENV[@]}" "ConnectionStrings__IdentityDb=$PG;Database=thm2_identity"
 start money        MoneyManagement/MoneyManagement.Api/MoneyManagement.Api.csproj             5002 ASPNETCORE_ENVIRONMENT=Development "${JWT_ENV[@]}" "ConnectionStrings__MoneyManagementDb=$PG;Database=thm2_money"
-start planning     PlanningInvestment/PlanningInvestment.Api/PlanningInvestment.Api.csproj    5003 ASPNETCORE_ENVIRONMENT=Development "${JWT_ENV[@]}" "ConnectionStrings__PlanningInvestmentDb=$PG;Database=thm2_planning"
+start planning     PlanningInvestment/PlanningInvestment.Api/PlanningInvestment.Api.csproj    5003 ASPNETCORE_ENVIRONMENT=Development "${JWT_ENV[@]}" "ConnectionStrings__PlanningInvestmentDb=$PG;Database=thm2_planning" CoreFinanceApi__BaseUrl=http://127.0.0.1:5004
 start corefinance  CoreFinance/CoreFinance.Api/CoreFinance.Api.csproj                         5004 ASPNETCORE_ENVIRONMENT=Development "${JWT_ENV[@]}" "${RMQ_ENV[@]}" "ConnectionStrings__CoreFinanceDb=$PG;Database=thm2_corefinance"
 start excel        ExcelApi/ExcelApi.csproj                                                    5005 ASPNETCORE_ENVIRONMENT=Development "${JWT_ENV[@]}" "${RMQ_ENV[@]}"
 start gateway      Ocelot.Gateway/Ocelot.Gateway.csproj                                        5000 ASPNETCORE_ENVIRONMENT=Local "${JWT_ENV[@]}"

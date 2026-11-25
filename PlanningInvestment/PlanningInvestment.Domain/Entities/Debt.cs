@@ -9,14 +9,8 @@ namespace PlanningInvestment.Domain.Entities;
 ///     Represents a debt entity for debt management. (EN)<br />
 ///     Đại diện cho thực thể khoản nợ để quản lý nợ. (VI)
 /// </summary>
-public class Debt : BaseEntity<Guid>
+public class Debt : UserOwnedEntity<Guid>
 {
-    /// <summary>
-    ///     Foreign key linking to user (EN)<br />
-    ///     Khóa ngoại liên kết với người dùng (VI)
-    /// </summary>
-    public Guid? UserId { get; set; }
-
     /// <summary>
     ///     Debt name for identification (EN)<br />
     ///     Tên khoản nợ để nhận biết (VI)
@@ -40,6 +34,12 @@ public class Debt : BaseEntity<Guid>
     public DebtType DebtType { get; set; }
 
     /// <summary>
+    ///     Who owes whom; never changes after the debt is created (EN)<br />
+    ///     Ai nợ ai; không đổi sau khi tạo khoản (VI)
+    /// </summary>
+    public DebtDirection Direction { get; set; }
+
+    /// <summary>
     ///     Original debt amount (EN)<br />
     ///     Số tiền nợ ban đầu (VI)
     /// </summary>
@@ -47,6 +47,13 @@ public class Debt : BaseEntity<Guid>
     [Column(TypeName = "decimal(18,2)")]
     [Range(0.01, double.MaxValue, ErrorMessage = "Original amount must be greater than 0")]
     public decimal OriginalAmount { get; set; }
+
+    /// <summary>
+    ///     Balance when the debt was created here (EN)<br />
+    ///     Dư nợ khi khoản được tạo trong hệ thống (VI)
+    /// </summary>
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal InitialBalance { get; set; }
 
     /// <summary>
     ///     Current remaining balance (EN)<br />
@@ -66,6 +73,12 @@ public class Debt : BaseEntity<Guid>
     public decimal? InterestRate { get; set; }
 
     /// <summary>
+    ///     Calendar day in UTC+7 on which the debt started (EN)<br />
+    ///     Ngày bắt đầu khoản theo lịch UTC+7 (VI)
+    /// </summary>
+    public DateOnly StartDate { get; set; }
+
+    /// <summary>
     ///     Minimum monthly payment (EN)<br />
     ///     Khoản thanh toán tối thiểu hàng tháng (VI)
     /// </summary>
@@ -80,11 +93,11 @@ public class Debt : BaseEntity<Guid>
     public DateTime? DueDate { get; set; }
 
     /// <summary>
-    ///     Creditor or lender name (EN)<br />
-    ///     Tên chủ nợ hoặc người cho vay (VI)
+    ///     Name of the other party, the lender or the borrower (EN)<br />
+    ///     Tên đối tác, là bên cho vay hoặc bên vay (VI)
     /// </summary>
     [MaxLength(200)]
-    public string? Creditor { get; set; }
+    public string? Counterparty { get; set; }
 
     /// <summary>
     ///     Account number or reference (EN)<br />
@@ -105,6 +118,62 @@ public class Debt : BaseEntity<Guid>
     /// </summary>
     [Required]
     public bool IsActive { get; set; } = true;
+
+    /// <summary>
+    ///     Lifecycle status; change it through <see cref="MoveTo" /> (EN)<br />
+    ///     Trạng thái vòng đời; đổi qua <see cref="MoveTo" /> (VI)
+    /// </summary>
+    public DebtStatus Status { get; set; } = DebtStatus.Active;
+
+    /// <summary>
+    ///     How the current schedule was calculated; null when there is none (EN)<br />
+    ///     Cách tính lịch hiện tại; null khi chưa có lịch (VI)
+    /// </summary>
+    public DebtScheduleMethod? ScheduleMethod { get; set; }
+
+    /// <summary>
+    ///     Version of the current schedule; 0 when there is none (EN)<br />
+    ///     Version của lịch hiện tại; 0 khi chưa có lịch (VI)
+    /// </summary>
+    public int ScheduleVersion { get; set; }
+
+    /// <summary>
+    ///     CoreFinance transaction that disbursed the debt (EN)<br />
+    ///     Giao dịch giải ngân ở CoreFinance (VI)
+    /// </summary>
+    public Guid? DisbursementTransactionId { get; set; }
+
+    /// <summary>
+    ///     Where the disbursement transaction came from (EN)<br />
+    ///     Nguồn gốc của giao dịch giải ngân (VI)
+    /// </summary>
+    public DebtDisbursementOrigin? DisbursementOrigin { get; set; }
+
+    /// <summary>
+    ///     The one operation that still has to finish in CoreFinance (EN)<br />
+    ///     Thao tác duy nhất còn phải hoàn tất ở CoreFinance (VI)
+    /// </summary>
+    public DebtPendingOperation PendingOperation { get; set; }
+
+    /// <summary>
+    ///     Whether new labels still have to reach the installments (EN)<br />
+    ///     Nhãn mới còn phải đẩy tới các kỳ hay không (VI)
+    /// </summary>
+    public bool LabelsSyncPending { get; set; }
+
+    /// <summary>
+    ///     Body of the schedule call that is sent again while the pending operation is scheduling (EN)<br />
+    ///     Body của lời gọi ghi lịch, được gửi lại khi thao tác chờ là ghi lịch (VI)
+    /// </summary>
+    [Column(TypeName = "jsonb")]
+    public string? PendingScheduleRequest { get; set; }
+
+    /// <summary>
+    ///     Body of the disbursement call that is sent again while the debt is provisioning (EN)<br />
+    ///     Body của lời gọi giải ngân, được gửi lại khi khoản đang hoàn tất (VI)
+    /// </summary>
+    [Column(TypeName = "jsonb")]
+    public string? PendingDisbursementRequest { get; set; }
 
     /// <summary>
     ///     Additional notes (EN)<br />
@@ -133,4 +202,14 @@ public class Debt : BaseEntity<Guid>
     /// </summary>
     [NotMapped]
     public bool IsFullyPaid => CurrentBalance <= 0;
+
+    /// <summary>
+    ///     Changes the status and keeps <see cref="IsActive" /> in step with it. (EN)<br />
+    ///     Đổi trạng thái và giữ <see cref="IsActive" /> khớp theo. (VI)
+    /// </summary>
+    public void MoveTo(DebtStatus status)
+    {
+        Status = status;
+        IsActive = status != DebtStatus.Closed;
+    }
 }
