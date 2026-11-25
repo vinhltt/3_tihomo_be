@@ -92,4 +92,24 @@ public sealed class DebtRepository(PlanningInvestmentDbContext context, ICurrent
             .Where(payment => payment.DebtId == debtId && payment.Status == DebtPaymentStatus.Pending
                                                        && !payment.CountedInInitialBalance)
             .SumAsync(payment => payment.Principal, cancellationToken);
+
+    /// <inheritdoc />
+    public Task<decimal> GetCountedPrincipalAsync(Guid debtId) =>
+        Context.DebtPayments
+            .Where(payment => payment.DebtId == debtId && payment.Status != DebtPaymentStatus.Cancelled
+                                                       && payment.CountedInInitialBalance)
+            .SumAsync(payment => payment.Principal);
+
+    /// <inheritdoc />
+    public Task<DebtPayment?> GetPaymentForUpdateAsync(Guid debtId, Guid paymentId)
+    {
+        var ownerId = OwnerId;
+        return Context.DebtPayments
+            .FromSql($"""
+                      SELECT *, xmin FROM debt_payments
+                      WHERE id = {paymentId} AND debt_id = {debtId} AND user_id = {ownerId} AND is_deleted IS NULL
+                      FOR UPDATE
+                      """)
+            .SingleOrDefaultAsync();
+    }
 }

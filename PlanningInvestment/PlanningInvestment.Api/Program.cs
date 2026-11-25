@@ -97,6 +97,8 @@ builder.Services.AddScoped(typeof(IBaseRepository<,>), typeof(BaseRepository<,>)
 builder.Services.AddScoped<IDebtRepository, DebtRepository>();
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
 builder.Services.AddScoped<IDebtService, DebtService>();
+builder.Services.AddScoped<IDebtPaymentService, DebtPaymentService>();
+builder.Services.AddScoped<IDebtPaymentCancellationService, DebtPaymentCancellationService>();
 
 // Debt calls to CoreFinance: the token of the user goes to the configured address only, so redirects are not followed
 // Lời gọi khoản nợ sang CoreFinance: token của người dùng chỉ đi tới địa chỉ đã cấu hình, nên không theo redirect

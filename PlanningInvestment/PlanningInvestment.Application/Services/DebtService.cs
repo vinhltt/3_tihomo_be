@@ -21,8 +21,8 @@ namespace PlanningInvestment.Application.Services;
 ///     (VI) Mọi thao tác ghi khóa dòng khoản nợ, commit điều sắp làm, rồi mới gọi CoreFinance; không giữ khóa trong lúc gọi,
 ///     nên khi sập vẫn còn dấu để đồng bộ lại hoàn tất. Lời gọi không hủy theo request.
 /// </remarks>
-public sealed partial class DebtService(IUnitOfWork unitOfWork, IDebtRepository debts, ICoreFinanceDebtClient coreFinance)
-    : IDebtService
+public sealed partial class DebtService(IUnitOfWork unitOfWork, IDebtRepository debts, ICoreFinanceDebtClient coreFinance,
+    IDebtPaymentCancellationService payments) : IDebtService
 {
     private IQueryable<DebtPayment> Payments => unitOfWork.Repository<DebtPayment, Guid>().GetNoTrackingEntities();
 

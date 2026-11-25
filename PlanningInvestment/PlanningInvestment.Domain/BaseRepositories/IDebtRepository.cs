@@ -42,4 +42,16 @@ public interface IDebtRepository : IBaseRepository<Debt, Guid>
     ///     Tính tổng gốc của các thanh toán đang chờ sẽ trừ vào dư nợ. (VI)
     /// </summary>
     Task<decimal> GetPendingPrincipalAsync(Guid debtId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    ///     Sums the principal of the live payments that are counted in the initial balance. (EN)<br />
+    ///     Tính tổng gốc của các thanh toán còn hiệu lực đã tính trong dư nợ ban đầu. (VI)
+    /// </summary>
+    Task<decimal> GetCountedPrincipalAsync(Guid debtId);
+
+    /// <summary>
+    ///     Reads a payment of the debt with a row lock. The debt row is locked before, in every flow. (EN)<br />
+    ///     Đọc thanh toán của khoản kèm khóa dòng. Ở mọi luồng, dòng khoản nợ được khóa trước. (VI)
+    /// </summary>
+    Task<DebtPayment?> GetPaymentForUpdateAsync(Guid debtId, Guid paymentId);
 }

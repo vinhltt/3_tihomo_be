@@ -35,6 +35,24 @@ public interface ICoreFinanceDebtClient
     Task CloseAsync(Guid debtId);
 
     /// <summary>
+    ///     Creates or links the transaction of a payment, and confirms its installment. (EN)<br />
+    ///     Tạo hoặc liên kết giao dịch của thanh toán, và xác nhận kỳ của nó. (VI)
+    /// </summary>
+    Task<CoreFinancePayment> RecordPaymentAsync(Guid debtId, Guid paymentId, CoreFinancePaymentRequest request);
+
+    /// <summary>
+    ///     Cancels the pending installments of a settled debt, marked so that they can be restored. (EN)<br />
+    ///     Hủy các kỳ chờ của khoản đã tất toán, có đánh dấu để khôi phục được. (VI)
+    /// </summary>
+    Task SettleAsync(Guid debtId);
+
+    /// <summary>
+    ///     Restores the installments that settling cancelled. (EN)<br />
+    ///     Khôi phục các kỳ mà tất toán đã hủy. (VI)
+    /// </summary>
+    Task RestoreAsync(Guid debtId);
+
+    /// <summary>
     ///     Removes the link of a payment. (EN)<br />
     ///     Gỡ liên kết của một thanh toán. (VI)
     /// </summary>
@@ -64,6 +82,12 @@ public static class CoreFinanceDebtValues
     ///     CoreFinance liên kết giao dịch có sẵn. (VI)
     /// </summary>
     public const string ModeLink = "link";
+
+    /// <summary>
+    ///     CoreFinance links an existing transaction whose principal is part of the initial balance. (EN)<br />
+    ///     CoreFinance liên kết giao dịch có sẵn mà gốc đã nằm trong dư nợ ban đầu. (VI)
+    /// </summary>
+    public const string ModeCountedInInitialBalance = "countedInInitialBalance";
 
     /// <summary>
     ///     The owner owes. (EN)<br />
@@ -125,6 +149,27 @@ public sealed record CoreFinanceDisbursement(
     decimal Amount,
     string Origin,
     string? AccountName = null);
+
+/// <summary>
+///     Body of a payment call. (EN)<br />
+///     Body của lời gọi thanh toán. (VI)
+/// </summary>
+public sealed record CoreFinancePaymentRequest(
+    string Mode,
+    string Direction,
+    decimal Principal,
+    decimal Interest,
+    Guid? AccountId,
+    string? PaymentDate,
+    Guid? TransactionId,
+    Guid? InstallmentId,
+    string DebtName);
+
+/// <summary>
+///     Transaction of a payment held by CoreFinance. (EN)<br />
+///     Giao dịch của thanh toán ở CoreFinance. (VI)
+/// </summary>
+public sealed record CoreFinancePayment(Guid TransactionId, DateOnly PaymentDate);
 
 /// <summary>
 ///     Labels of a debt. (EN)<br />

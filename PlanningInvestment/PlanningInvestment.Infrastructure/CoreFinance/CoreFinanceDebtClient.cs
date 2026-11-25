@@ -44,6 +44,16 @@ public sealed class CoreFinanceDebtClient(HttpClient http) : ICoreFinanceDebtCli
     public Task CloseAsync(Guid debtId) => SendAsync(HttpMethod.Post, $"{debtId}/close");
 
     /// <inheritdoc />
+    public Task<CoreFinancePayment> RecordPaymentAsync(Guid debtId, Guid paymentId, CoreFinancePaymentRequest request) =>
+        ReadAsync<CoreFinancePayment>(HttpMethod.Post, $"{debtId}/payments/{paymentId}/record", request);
+
+    /// <inheritdoc />
+    public Task SettleAsync(Guid debtId) => SendAsync(HttpMethod.Post, $"{debtId}/settle");
+
+    /// <inheritdoc />
+    public Task RestoreAsync(Guid debtId) => SendAsync(HttpMethod.Post, $"{debtId}/restore");
+
+    /// <inheritdoc />
     public Task ReleasePaymentAsync(Guid debtId, Guid paymentId) =>
         SendAsync(HttpMethod.Post, $"{debtId}/payments/{paymentId}/release");
 

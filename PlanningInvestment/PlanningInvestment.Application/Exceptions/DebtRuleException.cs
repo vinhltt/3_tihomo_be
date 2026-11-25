@@ -37,6 +37,30 @@ public static class DebtErrorCodes
     public const string CancelTooEarly = "DEBT_CANCEL_TOO_EARLY";
 
     /// <summary>
+    ///     Payment not found. (EN)<br />
+    ///     Không tìm thấy thanh toán. (VI)
+    /// </summary>
+    public const string PaymentNotFound = "DEBT_PAYMENT_NOT_FOUND";
+
+    /// <summary>
+    ///     The principal does not fit. (EN)<br />
+    ///     Phần gốc vượt mức cho phép. (VI)
+    /// </summary>
+    public const string PrincipalTooLarge = "DEBT_PRINCIPAL_TOO_LARGE";
+
+    /// <summary>
+    ///     The key of a recorded payment came back with other content. (EN)<br />
+    ///     Khóa của thanh toán đã ghi được gửi lại với nội dung khác. (VI)
+    /// </summary>
+    public const string IdempotencyKeyReused = "IDEMPOTENCY_KEY_REUSED";
+
+    /// <summary>
+    ///     The transaction or the installment has a live payment; the code of CoreFinance for the same refusal. (EN)<br />
+    ///     Giao dịch hoặc kỳ đã có thanh toán hiệu lực; mã của CoreFinance cho cùng lý do từ chối. (VI)
+    /// </summary>
+    public const string AlreadyLinked = "already_linked";
+
+    /// <summary>
     ///     CoreFinance gave no clear answer. (EN)<br />
     ///     CoreFinance không trả lời rõ ràng. (VI)
     /// </summary>
@@ -114,6 +138,37 @@ public sealed class DebtRuleException(DebtRuleFailure failure, string code, stri
     public static DebtRuleException Busy() =>
         new(DebtRuleFailure.Conflict, DebtErrorCodes.Busy,
             "Another operation on this debt is unfinished; sync the debt again, then retry / Một thao tác khác trên khoản nợ này chưa hoàn tất; hãy đồng bộ lại khoản rồi thử lại");
+
+    /// <summary>
+    ///     Payment not found. (EN)<br />
+    ///     Không tìm thấy thanh toán. (VI)
+    /// </summary>
+    public static DebtRuleException PaymentNotFound() =>
+        new(DebtRuleFailure.NotFound, DebtErrorCodes.PaymentNotFound,
+            "The payment was not found / Không tìm thấy thanh toán");
+
+    /// <summary>
+    ///     The principal does not fit. (EN)<br />
+    ///     Phần gốc vượt mức cho phép. (VI)
+    /// </summary>
+    public static DebtRuleException PrincipalTooLarge(string message) =>
+        new(DebtRuleFailure.Conflict, DebtErrorCodes.PrincipalTooLarge, message);
+
+    /// <summary>
+    ///     The key was used with other content. (EN)<br />
+    ///     Khóa đã được dùng với nội dung khác. (VI)
+    /// </summary>
+    public static DebtRuleException IdempotencyKeyReused() =>
+        new(DebtRuleFailure.Conflict, DebtErrorCodes.IdempotencyKeyReused,
+            "This key was used for another payment / Khóa này đã dùng cho thanh toán khác");
+
+    /// <summary>
+    ///     The transaction or the installment has a live payment. (EN)<br />
+    ///     Giao dịch hoặc kỳ đã có thanh toán hiệu lực. (VI)
+    /// </summary>
+    public static DebtRuleException AlreadyLinked() =>
+        new(DebtRuleFailure.Conflict, DebtErrorCodes.AlreadyLinked,
+            "The transaction or the installment already has a payment / Giao dịch hoặc kỳ này đã có thanh toán");
 
     /// <summary>
     ///     Refuses a cancellation that came too early. (EN)<br />
