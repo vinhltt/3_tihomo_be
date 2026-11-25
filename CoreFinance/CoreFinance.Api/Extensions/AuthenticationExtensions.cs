@@ -50,10 +50,6 @@ public static class AuthenticationExtensions
                     {
                         var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<JwtBearerEvents>>();
                         
-                        // Debug: Log all request headers
-                        var allHeaders = string.Join(", ", context.Request.Headers.Select(h => $"{h.Key}:{h.Value}").ToArray());
-                        logger.LogInformation("[DEBUG JWT] All request headers: {Headers}", allHeaders);
-                        
                         // Try multiple sources for JWT token
                         var token = context.Request.Headers["Authorization"].FirstOrDefault()?.Replace("Bearer ", "")
                                    ?? context.Request.Headers["X-Forwarded-Auth"].FirstOrDefault()?.Replace("Bearer ", "")

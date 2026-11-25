@@ -128,7 +128,7 @@
       }
     },
     {
-      "DownstreamPathTemplate": "/{everything}",
+      "DownstreamPathTemplate": "/api/{everything}",
       "DownstreamScheme": "http",
       "DownstreamHostAndPorts": [
         {
@@ -148,7 +148,7 @@
       },
       "RateLimitOptions": {
         "ClientWhitelist": [],
-        "EnableRateLimitHeaders": true,
+        "EnableRateLimiting": true,
         "Period": "1m",
         "PeriodTimespan": 60,
         "Limit": 200

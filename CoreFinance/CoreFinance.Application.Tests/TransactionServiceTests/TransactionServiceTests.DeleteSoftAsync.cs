@@ -24,6 +24,7 @@ public partial class TransactionServiceTests
         // Arrange
         var transactionId = Guid.CreateVersion7();
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         repoMock.Setup(r => r.DeleteSoftAsync(transactionId)).ReturnsAsync(1);
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
@@ -48,6 +49,7 @@ public partial class TransactionServiceTests
         var transactionId = Guid.CreateVersion7();
         var expectedAffectedCount = 1;
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         repoMock.Setup(r => r.DeleteSoftAsync(transactionId)).ReturnsAsync(expectedAffectedCount);
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
@@ -64,16 +66,17 @@ public partial class TransactionServiceTests
     }
 
     /// <summary>
-    ///     Verifies that DeleteSoftAsync returns zero when the entity to soft delete does not exist. (EN)<br />
-    ///     Xác minh rằng DeleteSoftAsync trả về không khi thực thể cần xóa mềm không tồn tại. (VI)
+    ///     Verifies that DeleteSoftAsync returns zero when the repository soft delete affects no row. (EN)<br />
+    ///     Xác minh rằng DeleteSoftAsync trả về không khi thao tác xóa mềm của repository không ảnh hưởng bản ghi nào. (VI)
     /// </summary>
     [Fact]
-    public async Task DeleteSoftAsync_ShouldReturnZero_WhenEntityDoesNotExist()
+    public async Task DeleteSoftAsync_ShouldReturnZero_WhenNoRowIsAffected()
     {
         // Arrange
         var transactionId = Guid.CreateVersion7();
         var expectedAffectedCount = 0;
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         repoMock.Setup(r => r.DeleteSoftAsync(transactionId)).ReturnsAsync(expectedAffectedCount);
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
@@ -101,6 +104,7 @@ public partial class TransactionServiceTests
         var transactionId = Guid.CreateVersion7();
         var expectedException = new InvalidOperationException("Database error during soft delete");
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         repoMock.Setup(r => r.DeleteSoftAsync(transactionId)).ThrowsAsync(expectedException);
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
@@ -129,6 +133,7 @@ public partial class TransactionServiceTests
         // Arrange
         var transactionId = Guid.CreateVersion7();
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         repoMock.Setup(r => r.DeleteSoftAsync(transactionId)).ReturnsAsync(affectedCount);
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);

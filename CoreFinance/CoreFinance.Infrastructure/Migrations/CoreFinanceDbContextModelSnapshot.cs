@@ -137,6 +137,12 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("character varying(500)")
                         .HasColumnName("adjustment_reason");
 
+                    b.Property<bool>("CancelledBySettlement")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("cancelled_by_settlement");
+
                     b.Property<string>("Category")
                         .HasMaxLength(100)
                         .HasColumnType("character varying(100)")
@@ -149,6 +155,28 @@ namespace CoreFinance.Infrastructure.Migrations
                     b.Property<DateTime?>("CreatedAt")
                         .HasColumnType("timestamp without time zone")
                         .HasColumnName("created_at");
+
+                    b.Property<string>("DebtCounterparty")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("debt_counterparty");
+
+                    b.Property<Guid?>("DebtId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("debt_id");
+
+                    b.Property<int?>("DebtInstallmentNo")
+                        .HasColumnType("integer")
+                        .HasColumnName("debt_installment_no");
+
+                    b.Property<string>("DebtName")
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("debt_name");
+
+                    b.Property<int?>("DebtScheduleVersion")
+                        .HasColumnType("integer")
+                        .HasColumnName("debt_schedule_version");
 
                     b.Property<string>("Description")
                         .HasMaxLength(500)
@@ -167,6 +195,10 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("timestamp without time zone")
                         .HasColumnName("generated_at");
 
+                    b.Property<decimal?>("InterestAmount")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("interest_amount");
+
                     b.Property<bool>("IsAdjusted")
                         .HasColumnType("boolean")
                         .HasColumnName("is_adjusted");
@@ -183,6 +215,18 @@ namespace CoreFinance.Infrastructure.Migrations
                     b.Property<decimal?>("OriginalAmount")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("original_amount");
+
+                    b.Property<decimal?>("OriginalInterestAmount")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("original_interest_amount");
+
+                    b.Property<decimal?>("OriginalPrincipalAmount")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("original_principal_amount");
+
+                    b.Property<decimal?>("PrincipalAmount")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("principal_amount");
 
                     b.Property<DateTime?>("ProcessedAt")
                         .HasColumnType("timestamp without time zone")
@@ -234,6 +278,11 @@ namespace CoreFinance.Infrastructure.Migrations
 
                     b.HasIndex("RecurringTransactionTemplateId")
                         .HasDatabaseName("ix_expected_transactions_recurring_transaction_template_id");
+
+                    b.HasIndex("UserId", "DebtId", "DebtScheduleVersion", "DebtInstallmentNo")
+                        .IsUnique()
+                        .HasDatabaseName("ux_expected_user_debt_version_installment")
+                        .HasFilter("debt_id IS NOT NULL");
 
                     b.ToTable("expected_transactions", (string)null);
                 });
@@ -395,6 +444,28 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("timestamp without time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<Guid?>("DebtCreationRef")
+                        .HasColumnType("uuid")
+                        .HasColumnName("debt_creation_ref");
+
+                    b.Property<Guid?>("DebtId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("debt_id");
+
+                    b.Property<Guid?>("DebtLinkId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("debt_link_id");
+
+                    b.Property<int?>("DebtLinkKind")
+                        .HasColumnType("integer")
+                        .HasColumnName("debt_link_kind");
+
+                    b.Property<bool>("DebtLinkPermanent")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("debt_link_permanent");
+
                     b.Property<string>("Description")
                         .HasMaxLength(500)
                         .HasColumnType("character varying(500)")
@@ -472,6 +543,12 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("boolean")
                         .HasColumnName("vn");
 
+                    b.Property<uint>("xmin")
+                        .IsConcurrencyToken()
+                        .ValueGeneratedOnAddOrUpdate()
+                        .HasColumnType("xid")
+                        .HasColumnName("xmin");
+
                     b.HasKey("Id")
                         .HasName("pk_transactions");
 
@@ -480,6 +557,20 @@ namespace CoreFinance.Infrastructure.Migrations
 
                     b.HasIndex("Id")
                         .HasDatabaseName("ix_transactions_id");
+
+                    b.HasIndex("UserId", "DebtCreationRef")
+                        .IsUnique()
+                        .HasDatabaseName("ux_transactions_user_debt_creation_ref")
+                        .HasFilter("debt_creation_ref IS NOT NULL");
+
+                    b.HasIndex("UserId", "DebtId")
+                        .HasDatabaseName("ix_transactions_user_debt")
+                        .HasFilter("debt_id IS NOT NULL");
+
+                    b.HasIndex("UserId", "DebtLinkId")
+                        .IsUnique()
+                        .HasDatabaseName("ux_transactions_user_debt_link")
+                        .HasFilter("debt_link_id IS NOT NULL");
 
                     b.ToTable("transactions", (string)null);
                 });

@@ -87,6 +87,8 @@ public static class ServiceExtensions
         services.AddProxiedScoped<ITransactionService, TransactionService>();
         services.AddProxiedScoped<IRecurringTransactionTemplateService, RecurringTransactionTemplateService>();
         services.AddProxiedScoped<IExpectedTransactionService, ExpectedTransactionService>();
+        services.AddProxiedScoped<IDebtIntegrationService, DebtIntegrationService>();
+        services.AddProxiedScoped<IDebtInstallmentService, DebtInstallmentService>();
     }
 
     private static bool IsOwnerEndpoint(HttpContext context) =>

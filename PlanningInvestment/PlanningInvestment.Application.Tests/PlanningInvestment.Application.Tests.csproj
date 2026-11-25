@@ -17,6 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\PlanningInvestment.Api\PlanningInvestment.Api.csproj" />
     <ProjectReference Include="..\PlanningInvestment.Domain\PlanningInvestment.Domain.csproj" />
     <ProjectReference Include="..\PlanningInvestment.Infrastructure\PlanningInvestment.Infrastructure.csproj" />
     <ProjectReference Include="..\..\Tests.Shared\Tests.Shared.csproj" />

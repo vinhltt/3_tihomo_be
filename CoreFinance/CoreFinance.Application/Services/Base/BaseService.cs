@@ -89,7 +89,7 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
     ///     A task that represents the asynchronous operation. The task result contains the number of state entries
     ///     written to the database.
     /// </returns>
-    public async Task<int?> DeleteHardAsync(TKey id)
+    public virtual async Task<int?> DeleteHardAsync(TKey id)
     {
         logger.LogTrace("{DeleteHardAsync} request: {id}", nameof(DeleteHardAsync), id.TryParseToString());
         return await unitOfWork.Repository<TEntity, TKey>().DeleteHardAsync(id!);
@@ -104,7 +104,7 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
     ///     A task that represents the asynchronous operation. The task result contains the number of state entries
     ///     written to the database.
     /// </returns>
-    public async Task<int?> DeleteSoftAsync(TKey id)
+    public virtual async Task<int?> DeleteSoftAsync(TKey id)
     {
         logger.LogTrace("{DeleteSoftAsync} request: {id}", nameof(DeleteSoftAsync), id.TryParseToString());
         return await unitOfWork.Repository<TEntity, TKey>().DeleteSoftAsync(id!);

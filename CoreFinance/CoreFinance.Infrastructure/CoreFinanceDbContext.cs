@@ -111,6 +111,32 @@ public class CoreFinanceDbContext : DbContext
                   .HasDatabaseName("ix_accounts_code");
         });
 
+        modelBuilder.Entity<Transaction>(entity =>
+        {
+            // (EN) PostgreSQL xmin system column as row version, no physical column (see ExpectedTransaction below).
+            // (VI) Cột hệ thống xmin của PostgreSQL làm row version, không có cột vật lý (xem ExpectedTransaction bên dưới).
+            entity.Property<uint>("xmin").IsRowVersion();
+
+            entity.Property(t => t.DebtLinkPermanent).HasDefaultValue(false);
+
+            // (EN) One transaction per creation reference and per debt link of an owner, tombstones included.
+            // (VI) Mỗi ref tạo và mỗi liên kết nợ của một owner chỉ có một giao dịch, kể cả bản đã xóa mềm.
+            entity.HasIndex(t => new { t.UserId, t.DebtCreationRef })
+                  .IsUnique()
+                  .HasFilter("debt_creation_ref IS NOT NULL")
+                  .HasDatabaseName("ux_transactions_user_debt_creation_ref");
+            entity.HasIndex(t => new { t.UserId, t.DebtLinkId })
+                  .IsUnique()
+                  .HasFilter("debt_link_id IS NOT NULL")
+                  .HasDatabaseName("ux_transactions_user_debt_link");
+
+            // (EN) Lookup of every transaction of a debt.
+            // (VI) Tra cứu mọi giao dịch của một khoản nợ.
+            entity.HasIndex(t => new { t.UserId, t.DebtId })
+                  .HasFilter("debt_id IS NOT NULL")
+                  .HasDatabaseName("ix_transactions_user_debt");
+        });
+
         modelBuilder.Entity<ExpectedTransaction>(entity =>
         {
             // (EN) PostgreSQL xmin system column as row version: changes on every UPDATE, including soft delete.
@@ -127,6 +153,17 @@ public class CoreFinanceDbContext : DbContext
                   .IsUnique()
                   .HasFilter("actual_transaction_id IS NOT NULL")
                   .HasDatabaseName("ux_expected_actual_transaction");
+
+            entity.Property(e => e.CancelledBySettlement).HasDefaultValue(false);
+
+            // (EN) One installment per owner, debt, schedule version and number, tombstones included; also serves lookups
+            //      by owner and debt.
+            // (VI) Mỗi kỳ duy nhất theo owner, khoản nợ, version lịch và số kỳ, kể cả bản đã xóa mềm; cũng phục vụ tra cứu
+            //      theo owner và khoản nợ.
+            entity.HasIndex(e => new { e.UserId, e.DebtId, e.DebtScheduleVersion, e.DebtInstallmentNo })
+                  .IsUnique()
+                  .HasFilter("debt_id IS NOT NULL")
+                  .HasDatabaseName("ux_expected_user_debt_version_installment");
         });
     }
 }

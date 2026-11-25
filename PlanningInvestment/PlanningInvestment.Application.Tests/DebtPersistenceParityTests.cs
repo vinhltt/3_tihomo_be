@@ -1,6 +1,7 @@
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using PlanningInvestment.Domain.BaseRepositories;
 using PlanningInvestment.Domain.Entities;
 using PlanningInvestment.Domain.Enums;
 using PlanningInvestment.Infrastructure;
@@ -16,12 +17,13 @@ namespace PlanningInvestment.Application.Tests;
 [Trait("Category", "Characterization")]
 public class DebtPersistenceParityTests
 {
-    private static PlanningInvestmentDbContext NewContext() => new(
+    private static PlanningInvestmentDbContext NewContext(Guid? owner) => new(
         new DbContextOptionsBuilder<PlanningInvestmentDbContext>()
             .UseNpgsql(ExternalBackend.Database("TIHOMO_TEST_DB_PLANNING"))
             .UseSnakeCaseNamingConvention()
             .Options,
-        new ConfigurationBuilder().Build());
+        new ConfigurationBuilder().Build(),
+        owner is { } id ? new RowOwner(id) : null);
 
     [Fact]
     public async Task Saved_Debt_Should_Be_Read_Back_By_A_New_Context_With_Derived_Values()
@@ -36,13 +38,13 @@ public class DebtPersistenceParityTests
             OriginalAmount = 1000m, CurrentBalance = 750m, InterestRate = 12.50m, DueDate = dueDate,
             CreatedAt = createdAt, UpdatedAt = createdAt, CreateBy = userId.ToString()
         };
-        await using (var write = NewContext())
+        await using (var write = NewContext(userId))
         {
             write.Debts.Add(debt);
             await write.SaveChangesAsync();
         }
 
-        await using var read = NewContext();
+        await using var read = NewContext(userId);
         var stored = await read.Debts.AsNoTracking().SingleAsync(d => d.Id == debt.Id);
 
         stored.UserId.Should().Be(userId);
@@ -59,5 +61,13 @@ public class DebtPersistenceParityTests
         stored.AmountPaid.Should().Be(250m);
         stored.PaymentProgress.Should().Be(25m);
         stored.IsFullyPaid.Should().BeFalse();
+
+        await using var withoutOwner = NewContext(null);
+        (await withoutOwner.Debts.CountAsync()).Should().Be(0, "a context without an owner reads nothing");
+    }
+
+    private sealed class RowOwner(Guid userId) : ICurrentUserContext
+    {
+        public Guid UserId => userId;
     }
 }

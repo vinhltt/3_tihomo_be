@@ -37,7 +37,10 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
 
     private Thm3PostgresFixture(DateTimeOffset? businessNow)
     {
-        var postgres = new NpgsqlConnectionStringBuilder(ExternalBackend.Require("TIHOMO_TEST_PG"));
+        var postgresConnectionString = ExternalBackend.Require("TIHOMO_TEST_PG");
+        // The guard runs before any connection is opened or any database is created or migrated.
+        EnsureLoopbackHost(postgresConnectionString);
+        var postgres = new NpgsqlConnectionStringBuilder(postgresConnectionString);
         _administrationConnectionString = new NpgsqlConnectionStringBuilder(postgres.ConnectionString)
         {
             Database = "postgres",
@@ -73,6 +76,31 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
             .Options;
         Today = new BusinessCalendar(businessNow is { } now ? new FixedBusinessClock(now) : TimeProvider.System).Today;
         Factory = CreateFactory(false, businessNow);
+    }
+
+    /// <summary>
+    ///     (EN) Rejects a PostgreSQL connection string whose host is not exactly <c>127.0.0.1</c> or <c>localhost</c>, so the
+    ///     fixture never creates, migrates or drops a database on a shared or remote server. A multi-host list is rejected
+    ///     as a whole. The message never echoes the connection string or any part of it.<br />
+    ///     (VI) Từ chối chuỗi kết nối PostgreSQL có host không đúng là <c>127.0.0.1</c> hoặc <c>localhost</c>, để fixture không
+    ///     bao giờ tạo, migrate hay xóa database trên server dùng chung hoặc từ xa. Danh sách nhiều host bị từ chối toàn bộ.
+    ///     Thông báo không bao giờ lặp lại chuỗi kết nối hay bất kỳ phần nào của nó.
+    /// </summary>
+    /// <param name="connectionString">
+    ///     (EN) The value of <c>TIHOMO_TEST_PG</c>.<br />
+    ///     (VI) Giá trị của <c>TIHOMO_TEST_PG</c>.
+    /// </param>
+    /// <exception cref="InvalidOperationException">
+    ///     (EN) The host is missing or is not exactly a loopback name.<br />
+    ///     (VI) Host bị thiếu hoặc không đúng là tên loopback.
+    /// </exception>
+    internal static void EnsureLoopbackHost(string connectionString)
+    {
+        var host = new NpgsqlConnectionStringBuilder(connectionString).Host;
+        if (host is not ("127.0.0.1" or "localhost"))
+            throw new InvalidOperationException(
+                "TIHOMO_TEST_PG must use Host=127.0.0.1 or Host=localhost: the fixture creates, migrates and drops a " +
+                "database, so it never targets a shared or remote server.");
     }
 
     public string ConnectionString { get; }

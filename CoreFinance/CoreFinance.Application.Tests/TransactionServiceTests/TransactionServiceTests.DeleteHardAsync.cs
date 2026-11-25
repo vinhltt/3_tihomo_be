@@ -24,6 +24,7 @@ public partial class TransactionServiceTests
         // Arrange
         var transactionId = Guid.CreateVersion7();
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         repoMock.Setup(r => r.DeleteHardAsync(transactionId)).ReturnsAsync(1);
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
@@ -48,6 +49,7 @@ public partial class TransactionServiceTests
         var transactionId = Guid.CreateVersion7();
         var expectedAffectedCount = 1;
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         repoMock.Setup(r => r.DeleteHardAsync(transactionId)).ReturnsAsync(expectedAffectedCount);
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
@@ -64,16 +66,17 @@ public partial class TransactionServiceTests
     }
 
     /// <summary>
-    ///     Verifies that DeleteHardAsync returns zero when the entity to hard delete does not exist. (EN)<br />
-    ///     Xác minh rằng DeleteHardAsync trả về không khi thực thể cần xóa cứng không tồn tại. (VI)
+    ///     Verifies that DeleteHardAsync returns zero when the repository hard delete affects no row. (EN)<br />
+    ///     Xác minh rằng DeleteHardAsync trả về không khi thao tác xóa cứng của repository không ảnh hưởng bản ghi nào. (VI)
     /// </summary>
     [Fact]
-    public async Task DeleteHardAsync_ShouldReturnZero_WhenEntityDoesNotExist()
+    public async Task DeleteHardAsync_ShouldReturnZero_WhenNoRowIsAffected()
     {
         // Arrange
         var transactionId = Guid.CreateVersion7();
         var expectedAffectedCount = 0;
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         repoMock.Setup(r => r.DeleteHardAsync(transactionId)).ReturnsAsync(expectedAffectedCount);
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
@@ -100,6 +103,7 @@ public partial class TransactionServiceTests
         var transactionId = Guid.CreateVersion7();
         var expectedException = new InvalidOperationException("Database error");
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         repoMock.Setup(r => r.DeleteHardAsync(transactionId)).ThrowsAsync(expectedException);
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
@@ -128,6 +132,7 @@ public partial class TransactionServiceTests
         var transactionId = Guid.CreateVersion7();
         var expectedException = new InvalidOperationException("Save changes failed");
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         repoMock.Setup(r => r.DeleteHardAsync(transactionId)).ThrowsAsync(expectedException);
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
