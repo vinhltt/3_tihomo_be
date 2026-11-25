@@ -386,4 +386,136 @@ public static class CoreFinanceMessages
     ///     (VI) Token đồng thời gốc đã cũ khiến thao tác ghi giao dịch bị từ chối; caller cần tải lại giao dịch.
     /// </summary>
     public const string TransactionChanged = "The transaction changed while being processed; reload it and try again / Giao dịch đã thay đổi trong lúc xử lý; hãy tải lại rồi thử lại";
+    /// <summary>
+    ///     (EN) Largest number of installments of one debt schedule.<br />
+    ///     (VI) Số kỳ tối đa của một lịch trả nợ.
+    /// </summary>
+    public const int MaxDebtInstallments = 2400;
+    /// <summary>
+    ///     (EN) Maximum length of a debt name or counterparty, matching their columns.<br />
+    ///     (VI) Độ dài tối đa của tên khoản nợ hoặc đối tác, khớp cột lưu trữ.
+    /// </summary>
+    public const int MaxDebtLabelLength = 200;
+    /// <summary>
+    ///     (EN) The payment reference is held by another debt or another link.<br />
+    ///     (VI) Tham chiếu thanh toán đang do khoản nợ khác hoặc liên kết khác giữ.
+    /// </summary>
+    public const string DebtPaymentNotFound = "The payment was not found on this debt / Không tìm thấy thanh toán ở khoản nợ này";
+    /// <summary>
+    ///     (EN) The debt has no disbursement, or its reference is held by another debt.<br />
+    ///     (VI) Khoản nợ không có giải ngân, hoặc tham chiếu của nó đang do khoản nợ khác giữ.
+    /// </summary>
+    public const string DebtDisbursementNotFound = "The disbursement was not found on this debt / Không tìm thấy giải ngân ở khoản nợ này";
+    /// <summary>
+    ///     (EN) The installment is missing, deleted, foreign or belongs to another debt.<br />
+    ///     (VI) Kỳ không tồn tại, đã xóa, khác owner hoặc thuộc khoản nợ khác.
+    /// </summary>
+    public const string DebtInstallmentNotFound = "The installment was not found on this debt / Không tìm thấy kỳ ở khoản nợ này";
+    /// <summary>
+    ///     (EN) A payment or an adjustment targeted an installment that is no longer pending.<br />
+    ///     (VI) Thanh toán hoặc chỉnh kỳ nhắm tới kỳ không còn đang chờ.
+    /// </summary>
+    public const string DebtInstallmentNotPending = "Only a pending installment can be paid or adjusted / Chỉ ghi nhận hoặc chỉnh được kỳ đang chờ";
+    /// <summary>
+    ///     (EN) The installment runs the other way than the payment.<br />
+    ///     (VI) Kỳ ngược chiều với thanh toán.
+    /// </summary>
+    public const string DebtInstallmentDirectionMismatch = "The installment does not match the direction of the debt / Kỳ không đúng chiều của khoản nợ";
+    /// <summary>
+    ///     (EN) A debt transaction needs an owned account whose currency is VND.<br />
+    ///     (VI) Giao dịch nợ cần tài khoản cùng owner có tiền tệ VND.
+    /// </summary>
+    public const string DebtAccountNotVnd = "Debt transactions need a VND account / Giao dịch khoản nợ cần tài khoản VND";
+    /// <summary>
+    ///     (EN) An existing transaction is not a pure expense or income on the side the debt needs.<br />
+    ///     (VI) Giao dịch có sẵn không phải giao dịch chi hoặc thu thuần ở phía khoản nợ cần.
+    /// </summary>
+    public const string DebtTransactionDirectionMismatch = "The transaction does not match the direction of the debt / Giao dịch không đúng chiều của khoản nợ";
+    /// <summary>
+    ///     (EN) An existing transaction's amount differs from the requested total.<br />
+    ///     (VI) Số tiền của giao dịch có sẵn khác tổng được yêu cầu.
+    /// </summary>
+    public const string DebtTransactionAmountMismatch = "The transaction amount differs from the requested total / Số tiền giao dịch khác tổng được yêu cầu";
+    /// <summary>
+    ///     (EN) An existing transaction already holds a debt link or confirms a period, tombstones included.<br />
+    ///     (VI) Giao dịch có sẵn đã giữ liên kết nợ hoặc đã xác nhận một kỳ, kể cả kỳ đã xóa mềm.
+    /// </summary>
+    public const string DebtTransactionAlreadyLinked = "The transaction is already linked to a debt or an expected period / Giao dịch đã gắn với một khoản nợ hoặc một kỳ dự kiến";
+    /// <summary>
+    ///     (EN) The schedule version exists with another payload, or is not above the highest stored version.<br />
+    ///     (VI) Version lịch đã có với nội dung khác, hoặc không lớn hơn version cao nhất đang lưu.
+    /// </summary>
+    public const string DebtScheduleVersionConflict = "The schedule version conflicts with the stored schedule / Version lịch xung đột với lịch đang lưu";
+    /// <summary>
+    ///     (EN) A stale concurrency token rejected a debt write; nothing was saved.<br />
+    ///     (VI) Token đồng thời đã cũ khiến thao tác ghi của khoản nợ bị từ chối; không có gì được lưu.
+    /// </summary>
+    public const string DebtDataChanged = "The debt data changed while being processed; reload it and try again / Dữ liệu khoản nợ đã thay đổi trong lúc xử lý; hãy tải lại rồi thử lại";
+    /// <summary>
+    ///     (EN) The mode is not one the operation supports.<br />
+    ///     (VI) Mode không thuộc tập mà thao tác hỗ trợ.
+    /// </summary>
+    public const string DebtModeInvalid = "The mode is not supported / Mode không được hỗ trợ";
+    /// <summary>
+    ///     (EN) The debt direction is neither borrow nor lend.<br />
+    ///     (VI) Chiều khoản nợ không phải borrow hay lend.
+    /// </summary>
+    public const string DebtDirectionInvalid = "The direction must be borrow or lend / Chiều phải là borrow hoặc lend";
+    /// <summary>
+    ///     (EN) A required or supplied calendar date is not an existing day written as yyyy-MM-dd, or the first due date is the
+    ///     minimum day.<br />
+    ///     (VI) Ngày bắt buộc hoặc được gửi không phải ngày có thật viết dạng yyyy-MM-dd, hoặc ngày hạn kỳ đầu là ngày nhỏ
+    ///     nhất.
+    /// </summary>
+    public const string DebtDateInvalid = "The date must be a valid yyyy-MM-dd day / Ngày phải là ngày hợp lệ dạng yyyy-MM-dd";
+    /// <summary>
+    ///     (EN) A principal or interest part is negative.<br />
+    ///     (VI) Phần gốc hoặc lãi âm.
+    /// </summary>
+    public const string DebtPartMustNotBeNegative = "Principal and interest must not be negative / Gốc và lãi không được âm";
+    /// <summary>
+    ///     (EN) Principal and interest leave no positive total.<br />
+    ///     (VI) Gốc và lãi không tạo thành tổng dương.
+    /// </summary>
+    public const string DebtTotalMustBePositive = "Principal plus interest must be positive / Gốc cộng lãi phải lớn hơn 0";
+    /// <summary>
+    ///     (EN) A disbursement amount is zero or negative.<br />
+    ///     (VI) Số tiền giải ngân bằng 0 hoặc âm.
+    /// </summary>
+    public const string DebtAmountMustBePositive = "The amount must be positive / Số tiền phải lớn hơn 0";
+    /// <summary>
+    ///     (EN) An amount carries more than two decimals and is rejected instead of rounded.<br />
+    ///     (VI) Số tiền có hơn hai chữ số thập phân và bị từ chối thay vì làm tròn.
+    /// </summary>
+    public const string DebtAmountScaleExceeded = "An amount must have at most two decimals / Số tiền có tối đa hai chữ số thập phân";
+    /// <summary>
+    ///     (EN) An installment identifier was sent empty.<br />
+    ///     (VI) ID kỳ được gửi rỗng.
+    /// </summary>
+    public const string DebtInstallmentIdMustNotBeEmpty = "Installment ID must not be empty / ID kỳ không được rỗng";
+    /// <summary>
+    ///     (EN) An amount counted in the initial balance named an installment.<br />
+    ///     (VI) Khoản đã tính trong dư nợ ban đầu lại nêu một kỳ.
+    /// </summary>
+    public const string DebtCountedAmountHasNoInstallment = "An amount counted in the initial balance cannot be tied to an installment / Khoản đã tính trong dư nợ ban đầu không gắn với kỳ được";
+    /// <summary>
+    ///     (EN) The schedule has no installment list, or one of its items is null.<br />
+    ///     (VI) Lịch không có danh sách kỳ, hoặc có phần tử null.
+    /// </summary>
+    public const string DebtScheduleInstallmentsRequired = "The installment list is required / Phải có danh sách kỳ";
+    /// <summary>
+    ///     (EN) The schedule has more installments than <see cref="MaxDebtInstallments" />; none is written.<br />
+    ///     (VI) Lịch có nhiều kỳ hơn <see cref="MaxDebtInstallments" />; không kỳ nào được ghi.
+    /// </summary>
+    public const string DebtScheduleTooLong = "A schedule must not exceed 2400 installments / Một lịch không được vượt quá 2400 kỳ";
+    /// <summary>
+    ///     (EN) A label update has no debt name.<br />
+    ///     (VI) Yêu cầu đổi nhãn không có tên khoản nợ.
+    /// </summary>
+    public const string DebtNameRequired = "The debt name is required / Phải có tên khoản nợ";
+    /// <summary>
+    ///     (EN) A debt name or counterparty exceeds <see cref="MaxDebtLabelLength" /> characters.<br />
+    ///     (VI) Tên khoản nợ hoặc đối tác vượt <see cref="MaxDebtLabelLength" /> ký tự.
+    /// </summary>
+    public const string DebtLabelTooLong = "The debt name and counterparty must not exceed 200 characters / Tên khoản nợ và đối tác không được vượt quá 200 ký tự";
 }

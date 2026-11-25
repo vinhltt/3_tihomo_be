@@ -1,9 +1,10 @@
 namespace CoreFinance.Domain.Constants;
 
 /// <summary>
-///     (EN) Stable machine-readable codes for CoreFinance owner authorization, expected-transaction commands and
-///     transaction writes.<br />
-///     (VI) Mã ổn định để máy xử lý cho phân quyền owner, lệnh giao dịch dự kiến và thao tác ghi giao dịch của CoreFinance.
+///     (EN) Stable machine-readable codes for CoreFinance owner authorization, expected-transaction commands,
+///     transaction writes and the internal debt API.<br />
+///     (VI) Mã ổn định để máy xử lý cho phân quyền owner, lệnh giao dịch dự kiến, thao tác ghi giao dịch và API nợ
+///     nội bộ của CoreFinance.
 /// </summary>
 public static class CoreFinanceErrorCodes
 {
@@ -38,8 +39,8 @@ public static class CoreFinanceErrorCodes
     /// </summary>
     public const string ConcurrencyConflict = "concurrency_conflict";
     /// <summary>
-    ///     (EN) An actual transaction link is already reserved by another period, including a tombstone.<br />
-    ///     (VI) Liên kết giao dịch thực đã được kỳ khác giữ chỗ, kể cả bản xóa mềm.
+    ///     (EN) An actual transaction is already reserved by a debt link or by another period, including a tombstone.<br />
+    ///     (VI) Giao dịch thực đã được một liên kết nợ hoặc kỳ khác giữ chỗ, kể cả bản xóa mềm.
     /// </summary>
     public const string AlreadyLinked = "already_linked";
     /// <summary>
@@ -78,8 +79,8 @@ public static class CoreFinanceErrorCodes
     /// </summary>
     public const string AccountRequired = "account_required";
     /// <summary>
-    ///     (EN) The payment account is missing or not owned by the period's owner.<br />
-    ///     (VI) Tài khoản thanh toán không tồn tại hoặc không thuộc owner của kỳ.
+    ///     (EN) The payment or disbursement account is missing or outside the current owner's scope.<br />
+    ///     (VI) Tài khoản thanh toán hoặc giải ngân không tồn tại hoặc ngoài phạm vi owner hiện tại.
     /// </summary>
     public const string AccountNotFound = "account_not_found";
     /// <summary>
@@ -103,8 +104,10 @@ public static class CoreFinanceErrorCodes
     /// </summary>
     public const string Success = "success";
     /// <summary>
-    ///     (EN) A transaction that holds a debt link rejects a change of its locked fields or its deletion.<br />
-    ///     (VI) Giao dịch đang giữ liên kết nợ từ chối đổi trường bị khóa hoặc bị xóa.
+    ///     (EN) A transaction that holds a debt link rejects a change of its locked fields or its deletion; a permanent link
+    ///     also rejects the release of its payment and the deletion of its debt.<br />
+    ///     (VI) Giao dịch đang giữ liên kết nợ từ chối đổi trường bị khóa hoặc bị xóa; liên kết vĩnh viễn còn từ chối gỡ thanh
+    ///     toán và xóa khoản nợ của nó.
     /// </summary>
     public const string DebtLinkedTransactionLocked = "debt_linked_transaction_locked";
     /// <summary>
@@ -117,4 +120,49 @@ public static class CoreFinanceErrorCodes
     ///     (VI) Xác nhận liên kết giao dịch có sẵn chọn giao dịch thực đang giữ liên kết nợ.
     /// </summary>
     public const string DebtLinkedTransaction = "debt_linked_transaction";
+    /// <summary>
+    ///     (EN) The payment's transaction is held by another debt or by another link of the same owner.<br />
+    ///     (VI) Giao dịch của thanh toán đang do khoản nợ khác hoặc liên kết khác của cùng owner giữ.
+    /// </summary>
+    public const string DebtPaymentNotFound = "debt_payment_not_found";
+    /// <summary>
+    ///     (EN) The debt has no disbursement transaction within the current owner's scope.<br />
+    ///     (VI) Khoản nợ không có giao dịch giải ngân trong phạm vi owner hiện tại.
+    /// </summary>
+    public const string DebtDisbursementNotFound = "debt_disbursement_not_found";
+    /// <summary>
+    ///     (EN) The installment is missing, deleted, foreign or belongs to another debt.<br />
+    ///     (VI) Kỳ không tồn tại, đã xóa, khác owner hoặc thuộc khoản nợ khác.
+    /// </summary>
+    public const string DebtInstallmentNotFound = "debt_installment_not_found";
+    /// <summary>
+    ///     (EN) A payment or an adjustment needs an installment that is still pending.<br />
+    ///     (VI) Ghi nhận thanh toán hoặc chỉnh kỳ cần kỳ còn đang chờ.
+    /// </summary>
+    public const string DebtInstallmentNotPending = "debt_installment_not_pending";
+    /// <summary>
+    ///     (EN) The installment runs the other way than the payment.<br />
+    ///     (VI) Kỳ ngược chiều với thanh toán.
+    /// </summary>
+    public const string DebtInstallmentDirectionMismatch = "debt_installment_direction_mismatch";
+    /// <summary>
+    ///     (EN) The account of the transaction is not a VND account.<br />
+    ///     (VI) Tài khoản của giao dịch không phải tài khoản VND.
+    /// </summary>
+    public const string DebtAccountNotVnd = "debt_account_not_vnd";
+    /// <summary>
+    ///     (EN) The amounts of an existing transaction do not form the single side the debt direction needs.<br />
+    ///     (VI) Số tiền của giao dịch có sẵn không tạo thành đúng một phía mà chiều khoản nợ cần.
+    /// </summary>
+    public const string DebtTransactionDirectionMismatch = "debt_transaction_direction_mismatch";
+    /// <summary>
+    ///     (EN) The amount of an existing transaction differs from the requested total.<br />
+    ///     (VI) Số tiền của giao dịch có sẵn khác tổng được yêu cầu.
+    /// </summary>
+    public const string DebtTransactionAmountMismatch = "debt_transaction_amount_mismatch";
+    /// <summary>
+    ///     (EN) The schedule version exists with another payload, or is not above the highest stored version.<br />
+    ///     (VI) Version lịch đã có với nội dung khác, hoặc không lớn hơn version cao nhất đang lưu.
+    /// </summary>
+    public const string DebtScheduleVersionConflict = "debt_schedule_version_conflict";
 }
