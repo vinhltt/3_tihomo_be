@@ -199,6 +199,14 @@ try
 
     app.UseCors(corsSettings.PolicyName);
 
+    // A downstream host decodes the path once more than the gateway, so an encoded dot segment would leave its route.
+    app.Use((context, next) =>
+    {
+        if (!HasDotSegment(context.Request.Path.Value ?? string.Empty)) return next(context);
+        context.Response.StatusCode = StatusCodes.Status404NotFound;
+        return Task.CompletedTask;
+    });
+
     // Add health route middleware BEFORE API Key middleware to intercept health requests
     app.UseMiddleware<HealthRouteMiddleware>();
 
@@ -226,4 +234,10 @@ catch (Exception ex)
 finally
 {
     Log.CloseAndFlush();
+}
+
+static bool HasDotSegment(string path)
+{
+    for (var decoded = Uri.UnescapeDataString(path); decoded != path; decoded = Uri.UnescapeDataString(path)) path = decoded;
+    return path.Split('/', '\\').Any(segment => segment is "." or "..");
 }

@@ -66,8 +66,7 @@ public class ApiKeyToJwtMiddleware(RequestDelegate next, ILogger<ApiKeyToJwtMidd
                 context.Request.Headers.Remove("X-API-Key");
                 context.Request.Headers.Authorization = $"Bearer {jwtToken}";
                 
-                logger.LogInformation("ApiKeyToJwtMiddleware: Added JWT Bearer token to request - Auth header = {AuthHeader}", 
-                    context.Request.Headers.Authorization.FirstOrDefault());
+                logger.LogInformation("ApiKeyToJwtMiddleware: Added JWT Bearer token to request");
             }
             else
             {
