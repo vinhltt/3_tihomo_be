@@ -1,9 +1,14 @@
+using System.Text.Json.Serialization;
 using Microsoft.EntityFrameworkCore;
 using PlanningInvestment.Api;
 using PlanningInvestment.Api.Extensions;
+using PlanningInvestment.Api.Filters;
+using PlanningInvestment.Application.Interfaces;
+using PlanningInvestment.Application.Services;
 using PlanningInvestment.Domain.BaseRepositories;
 using PlanningInvestment.Domain.UnitOfWorks;
 using PlanningInvestment.Infrastructure;
+using PlanningInvestment.Infrastructure.CoreFinance;
 using PlanningInvestment.Infrastructure.Repositories;
 using PlanningInvestment.Infrastructure.UnitOfWorks;
 using Shared.EntityFramework.Services;
@@ -81,13 +86,29 @@ builder.Services.AddDbContext<PlanningInvestmentDbContext>(options =>
 
 // Add controllers, default-deny authentication and owner-scoped data access
 // Thêm controller, xác thực mặc định từ chối và truy cập dữ liệu theo chủ sở hữu
-builder.Services.AddControllers();
+builder.Services.AddControllers()
+    .AddJsonOptions(options => options.JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter()))
+    .ConfigureApiBehaviorOptions(options =>
+        options.InvalidModelStateResponseFactory = _ => DebtExceptionFilter.UnreadableRequest());
 builder.Services.AddHttpContextAccessor();
 builder.Services.AddOwnerAuthentication(builder.Configuration);
 builder.Services.AddScoped<ICurrentUserContext, CurrentUserContext>();
 builder.Services.AddScoped(typeof(IBaseRepository<,>), typeof(BaseRepository<,>));
 builder.Services.AddScoped<IDebtRepository, DebtRepository>();
 builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
+builder.Services.AddScoped<IDebtService, DebtService>();
+
+// Debt calls to CoreFinance: the token of the user goes to the configured address only, so redirects are not followed
+// Lời gọi khoản nợ sang CoreFinance: token của người dùng chỉ đi tới địa chỉ đã cấu hình, nên không theo redirect
+builder.Services.AddTransient<BearerTokenForwardingHandler>();
+builder.Services.AddHttpClient<ICoreFinanceDebtClient, CoreFinanceDebtClient>(client =>
+    {
+        client.BaseAddress = new Uri(builder.Configuration["CoreFinanceApi:BaseUrl"]
+                                     ?? throw new InvalidOperationException("CoreFinanceApi:BaseUrl is not configured."));
+        client.Timeout = TimeSpan.FromSeconds(30);
+    })
+    .ConfigurePrimaryHttpMessageHandler(() => new SocketsHttpHandler { AllowAutoRedirect = false })
+    .AddHttpMessageHandler<BearerTokenForwardingHandler>();
 
 // Add health checks with DbContext
 // Thêm kiểm tra sức khỏe với DbContext

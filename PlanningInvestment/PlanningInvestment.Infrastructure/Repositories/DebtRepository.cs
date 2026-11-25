@@ -30,6 +30,28 @@ public sealed class DebtRepository(PlanningInvestmentDbContext context, ICurrent
     }
 
     /// <inheritdoc />
+    public async Task<TResult> ExecuteLockedAsync<TResult>(Guid debtId, Func<Debt?, Task<TResult>> action)
+    {
+        // Every step starts from the database, not from what an earlier or a failed step left tracked.
+        Context.ChangeTracker.Clear();
+        await using var transaction = await Context.Database.BeginTransactionAsync();
+        var debt = await GetForUpdateAsync(debtId);
+        var result = await action(debt);
+        if (debt != null && Context.Entry(debt).State == EntityState.Modified) await UpdateAsync(debt);
+        await Context.SaveChangesAsync();
+        await transaction.CommitAsync();
+        return result;
+    }
+
+    /// <inheritdoc />
+    public Task ExecuteLockedAsync(Guid debtId, Func<Debt?, Task> action) =>
+        ExecuteLockedAsync(debtId, async debt =>
+        {
+            await action(debt);
+            return true;
+        });
+
+    /// <inheritdoc />
     public async Task<bool> TryApplyPaymentAsync(Guid debtId, Guid paymentId, DebtPaymentStatus target,
         Guid transactionId, DateOnly paymentDate, CancellationToken cancellationToken = default)
     {

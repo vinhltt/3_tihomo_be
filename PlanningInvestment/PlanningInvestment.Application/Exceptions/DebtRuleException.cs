@@ -1,0 +1,125 @@
+namespace PlanningInvestment.Application.Exceptions;
+
+/// <summary>
+///     Error codes of the debt API. (EN)<br />
+///     Mã lỗi của API khoản nợ. (VI)
+/// </summary>
+public static class DebtErrorCodes
+{
+    /// <summary>
+    ///     The request holds a value that is not allowed. (EN)<br />
+    ///     Yêu cầu có giá trị không hợp lệ. (VI)
+    /// </summary>
+    public const string InvalidRequest = "DEBT_INVALID_REQUEST";
+
+    /// <summary>
+    ///     The debt does not exist for this owner. (EN)<br />
+    ///     Khoản nợ không tồn tại với chủ sở hữu này. (VI)
+    /// </summary>
+    public const string NotFound = "DEBT_NOT_FOUND";
+
+    /// <summary>
+    ///     The status or the field does not allow the operation. (EN)<br />
+    ///     Trạng thái hoặc field không cho phép thao tác. (VI)
+    /// </summary>
+    public const string InvalidState = "DEBT_INVALID_STATE";
+
+    /// <summary>
+    ///     Another operation on the debt is unfinished. (EN)<br />
+    ///     Một thao tác khác trên khoản chưa hoàn tất. (VI)
+    /// </summary>
+    public const string Busy = "DEBT_BUSY";
+
+    /// <summary>
+    ///     The cancellation came before a late CoreFinance call can be ruled out. (EN)<br />
+    ///     Hủy trước khi loại trừ được lời gọi CoreFinance đến muộn. (VI)
+    /// </summary>
+    public const string CancelTooEarly = "DEBT_CANCEL_TOO_EARLY";
+
+    /// <summary>
+    ///     CoreFinance gave no clear answer. (EN)<br />
+    ///     CoreFinance không trả lời rõ ràng. (VI)
+    /// </summary>
+    public const string CoreFinanceUnavailable = "CORE_FINANCE_UNAVAILABLE";
+}
+
+/// <summary>
+///     Kind of a refused debt operation. (EN)<br />
+///     Loại từ chối của một thao tác khoản nợ. (VI)
+/// </summary>
+public enum DebtRuleFailure
+{
+    /// <summary>
+    ///     The request is wrong. (EN)<br />
+    ///     Yêu cầu sai. (VI)
+    /// </summary>
+    InvalidRequest,
+
+    /// <summary>
+    ///     The target does not exist. (EN)<br />
+    ///     Đích không tồn tại. (VI)
+    /// </summary>
+    NotFound,
+
+    /// <summary>
+    ///     The current state refuses the operation. (EN)<br />
+    ///     Trạng thái hiện tại từ chối thao tác. (VI)
+    /// </summary>
+    Conflict
+}
+
+/// <summary>
+///     A debt rule refused the operation. (EN)<br />
+///     Một quy tắc khoản nợ từ chối thao tác. (VI)
+/// </summary>
+public sealed class DebtRuleException(DebtRuleFailure failure, string code, string message) : Exception(message)
+{
+    /// <summary>
+    ///     Gets the kind of refusal. (EN)<br />
+    ///     Lấy loại từ chối. (VI)
+    /// </summary>
+    public DebtRuleFailure Failure => failure;
+
+    /// <summary>
+    ///     Gets the error code. (EN)<br />
+    ///     Lấy mã lỗi. (VI)
+    /// </summary>
+    public string Code => code;
+
+    /// <summary>
+    ///     Refuses a value of the request. (EN)<br />
+    ///     Từ chối một giá trị của yêu cầu. (VI)
+    /// </summary>
+    public static DebtRuleException Invalid(string message) =>
+        new(DebtRuleFailure.InvalidRequest, DebtErrorCodes.InvalidRequest, message);
+
+    /// <summary>
+    ///     Refuses a debt the owner does not have. (EN)<br />
+    ///     Từ chối khoản mà chủ sở hữu không có. (VI)
+    /// </summary>
+    public static DebtRuleException NotFound() =>
+        new(DebtRuleFailure.NotFound, DebtErrorCodes.NotFound, "The debt was not found / Không tìm thấy khoản nợ");
+
+    /// <summary>
+    ///     Refuses by status or field. (EN)<br />
+    ///     Từ chối theo trạng thái hoặc field. (VI)
+    /// </summary>
+    public static DebtRuleException InvalidState(string message) =>
+        new(DebtRuleFailure.Conflict, DebtErrorCodes.InvalidState, message);
+
+    /// <summary>
+    ///     Refuses because another operation is unfinished. (EN)<br />
+    ///     Từ chối vì một thao tác khác chưa hoàn tất. (VI)
+    /// </summary>
+    public static DebtRuleException Busy() =>
+        new(DebtRuleFailure.Conflict, DebtErrorCodes.Busy,
+            "Another operation on this debt is unfinished; sync the debt again, then retry / Một thao tác khác trên khoản nợ này chưa hoàn tất; hãy đồng bộ lại khoản rồi thử lại");
+
+    /// <summary>
+    ///     Refuses a cancellation that came too early. (EN)<br />
+    ///     Từ chối lần hủy đến quá sớm. (VI)
+    /// </summary>
+    public static DebtRuleException CancelTooEarly(int seconds) =>
+        new(DebtRuleFailure.Conflict, DebtErrorCodes.CancelTooEarly,
+            $"Cancelling is possible in {seconds} seconds / Có thể hủy sau {seconds} giây nữa");
+}

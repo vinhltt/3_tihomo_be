@@ -16,6 +16,17 @@ public interface IDebtRepository : IBaseRepository<Debt, Guid>
     Task<Debt?> GetForUpdateAsync(Guid debtId, CancellationToken cancellationToken = default);
 
     /// <summary>
+    ///     Runs the action on the locked debt row, null when the owner has no such debt, then saves and commits. An
+    ///     exception rolls everything back. (EN)<br />
+    ///     Chạy action trên dòng khoản nợ đã khóa, null khi chủ sở hữu không có khoản đó, rồi lưu và commit. Exception thì
+    ///     rollback tất cả. (VI)
+    /// </summary>
+    Task<TResult> ExecuteLockedAsync<TResult>(Guid debtId, Func<Debt?, Task<TResult>> action);
+
+    /// <inheritdoc cref="ExecuteLockedAsync{TResult}" />
+    Task ExecuteLockedAsync(Guid debtId, Func<Debt?, Task> action);
+
+    /// <summary>
     ///     Moves a pending payment to <paramref name="target" /> once, and takes its principal off the balance when the
     ///     target is <see cref="DebtPaymentStatus.Applied" />. Returns false when the payment is no longer pending or the
     ///     balance is too small; the caller must then roll back. (EN)<br />

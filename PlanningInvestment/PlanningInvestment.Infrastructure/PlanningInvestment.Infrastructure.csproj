@@ -20,6 +20,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\PlanningInvestment.Application\PlanningInvestment.Application.csproj" />
     <ProjectReference Include="..\PlanningInvestment.Domain\PlanningInvestment.Domain.csproj" />
   </ItemGroup>
 
