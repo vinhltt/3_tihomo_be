@@ -1,8 +1,9 @@
 namespace CoreFinance.Domain.Constants;
 
 /// <summary>
-///     (EN) Stable machine-readable codes for CoreFinance owner authorization and expected-transaction commands.<br />
-///     (VI) Mã ổn định để máy xử lý cho phân quyền owner và lệnh giao dịch dự kiến của CoreFinance.
+///     (EN) Stable machine-readable codes for CoreFinance owner authorization, expected-transaction commands and
+///     transaction writes.<br />
+///     (VI) Mã ổn định để máy xử lý cho phân quyền owner, lệnh giao dịch dự kiến và thao tác ghi giao dịch của CoreFinance.
 /// </summary>
 public static class CoreFinanceErrorCodes
 {
@@ -32,8 +33,8 @@ public static class CoreFinanceErrorCodes
     /// </summary>
     public const string StateConflict = "state_conflict";
     /// <summary>
-    ///     (EN) The original concurrency token lost a race with another period write.<br />
-    ///     (VI) Token đồng thời gốc không còn khớp do một thao tác ghi kỳ khác.
+    ///     (EN) The original concurrency token lost a race with another write of the same period or transaction.<br />
+    ///     (VI) Token đồng thời gốc không còn khớp do một thao tác ghi khác vào cùng kỳ hoặc cùng giao dịch.
     /// </summary>
     public const string ConcurrencyConflict = "concurrency_conflict";
     /// <summary>
@@ -101,4 +102,19 @@ public static class CoreFinanceErrorCodes
     ///     (VI) Transaction của lệnh vòng đời đã commit; đây không phải lỗi dù tên danh mục là mã lỗi.
     /// </summary>
     public const string Success = "success";
+    /// <summary>
+    ///     (EN) A transaction that holds a debt link rejects a change of its locked fields or its deletion.<br />
+    ///     (VI) Giao dịch đang giữ liên kết nợ từ chối đổi trường bị khóa hoặc bị xóa.
+    /// </summary>
+    public const string DebtLinkedTransactionLocked = "debt_linked_transaction_locked";
+    /// <summary>
+    ///     (EN) A lifecycle command targets an expected period that belongs to a debt.<br />
+    ///     (VI) Lệnh vòng đời nhắm tới kỳ dự kiến thuộc khoản nợ.
+    /// </summary>
+    public const string DebtInstallmentLocked = "debt_installment_locked";
+    /// <summary>
+    ///     (EN) Link-existing confirmation selected an actual transaction that holds a debt link.<br />
+    ///     (VI) Xác nhận liên kết giao dịch có sẵn chọn giao dịch thực đang giữ liên kết nợ.
+    /// </summary>
+    public const string DebtLinkedTransaction = "debt_linked_transaction";
 }

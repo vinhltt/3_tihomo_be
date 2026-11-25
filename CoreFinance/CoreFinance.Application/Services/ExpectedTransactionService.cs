@@ -264,6 +264,8 @@ public class ExpectedTransactionService(
             var entity = await _unitOfWork.Repository<ExpectedTransaction, Guid>().GetByIdAsync(id);
             if (entity == null || entity.IsDeleted != null)
                 throw new EntityNotFoundException(CoreFinanceMessages.ExpectedTransactionNotFound);
+            if (entity.DebtId != null)
+                throw new ExpectedTransactionConflictException(CoreFinanceMessages.DebtInstallmentManagedByDebt);
             if (entity.Status != ExpectedTransactionStatus.Pending || entity.ActualTransactionId.HasValue ||
                 (request.Status.HasValue && request.Status != entity.Status))
                 throw new ExpectedTransactionConflictException(CoreFinanceMessages.PendingTransactionEditRequired);
@@ -377,6 +379,8 @@ public class ExpectedTransactionService(
             var actual = await _unitOfWork.Repository<Transaction, Guid>().GetByIdNoTrackingAsync(actualTransactionId);
             if (actual == null || actual.IsDeleted != null || actual.UserId != entity.UserId)
                 return Failure(entity.Id, ExpectedTransactionActionOutcome.NotFound, CoreFinanceErrorCodes.ActualTransactionNotFound, CoreFinanceMessages.ActualTransactionNotFound);
+            if (actual.DebtLinkId != null)
+                return Failure(entity.Id, ExpectedTransactionActionOutcome.Conflict, CoreFinanceErrorCodes.DebtLinkedTransaction, CoreFinanceMessages.DebtLinkedTransactionCannotConfirm);
 
             // Ignore only the soft-delete filter; the repository's explicit owner predicate remains in the query.
             // The database unique index also closes races and reserves links held by legacy tombstones.
@@ -444,6 +448,8 @@ public class ExpectedTransactionService(
                 var entity = await _unitOfWork.Repository<ExpectedTransaction, Guid>().GetByIdAsync(id);
                 if (entity == null || entity.IsDeleted != null)
                     return Failure(id, ExpectedTransactionActionOutcome.NotFound, CoreFinanceErrorCodes.ExpectedTransactionNotFound, CoreFinanceMessages.ExpectedTransactionNotFound);
+                if (entity.DebtId != null)
+                    return Failure(id, ExpectedTransactionActionOutcome.Conflict, CoreFinanceErrorCodes.DebtInstallmentLocked, CoreFinanceMessages.DebtInstallmentManagedByDebt);
                 if (entity.Status != ExpectedTransactionStatus.Pending || entity.ActualTransactionId.HasValue)
                     return Failure(id, ExpectedTransactionActionOutcome.Conflict, CoreFinanceErrorCodes.StateConflict, CoreFinanceMessages.PendingTransactionRequired);
 

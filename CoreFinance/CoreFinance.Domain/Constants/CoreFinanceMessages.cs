@@ -293,8 +293,8 @@ public static class CoreFinanceMessages
     /// </summary>
     public const string EntityNotFoundFormat = "Entity with ID {0} not found.";
     /// <summary>
-    ///     (EN) Recurring-template update wrote no entity and must fail its transaction.<br />
-    ///     (VI) Cập nhật mẫu định kỳ không ghi được entity nên transaction phải thất bại.
+    ///     (EN) Recurring-template or transaction update wrote no entity and must fail its transaction.<br />
+    ///     (VI) Cập nhật mẫu định kỳ hoặc giao dịch không ghi được entity nên transaction phải thất bại.
     /// </summary>
     public const string EntityUpdateFailed = "Failed to update the entity";
     /// <summary>
@@ -353,4 +353,37 @@ public static class CoreFinanceMessages
     ///     (VI) Lần tạo hàng loạt có nhiều phần tử hơn giới hạn kích thước lô; không phần tử nào được kiểm tra hay ghi.
     /// </summary>
     public const string BatchSizeExceeded = "A batch must not exceed 500 items / Một lô không được vượt quá 500 phần tử";
+    /// <summary>
+    ///     (EN) A locked field or the deletion of a transaction linked to a debt payment was requested; the way out is to
+    ///     cancel that payment.<br />
+    ///     (VI) Yêu cầu đổi trường bị khóa hoặc xóa giao dịch gắn với một thanh toán khoản nợ; lối ra là hủy thanh toán đó.
+    /// </summary>
+    public const string DebtPaymentTransactionLocked = "This transaction is locked by a debt payment; cancel the payment on the debt to unlock it / Giao dịch này bị khóa bởi một thanh toán khoản nợ; hãy hủy thanh toán ở khoản nợ để mở khóa";
+    /// <summary>
+    ///     (EN) A locked field or the deletion of a transaction linked to a debt disbursement was requested; the way out is
+    ///     to delete the debt.<br />
+    ///     (VI) Yêu cầu đổi trường bị khóa hoặc xóa giao dịch gắn với giải ngân của khoản nợ; lối ra là xóa khoản nợ.
+    /// </summary>
+    public const string DebtDisbursementTransactionLocked = "This transaction is locked by a debt disbursement; delete the debt to unlock it / Giao dịch này bị khóa bởi giải ngân của khoản nợ; hãy xóa khoản nợ để mở khóa";
+    /// <summary>
+    ///     (EN) A locked field or the deletion of a transaction that a closed debt keeps forever was requested; no undo is
+    ///     offered.<br />
+    ///     (VI) Yêu cầu đổi trường bị khóa hoặc xóa giao dịch mà khoản nợ đã đóng giữ vĩnh viễn; không gợi ý hoàn tác.
+    /// </summary>
+    public const string DebtTransactionPermanentlyLocked = "This transaction is permanently locked because it belongs to a closed debt / Giao dịch này bị khóa vĩnh viễn vì thuộc một khoản nợ đã đóng";
+    /// <summary>
+    ///     (EN) An edit or command was sent to an expected period that belongs to a debt.<br />
+    ///     (VI) Yêu cầu sửa hoặc lệnh được gửi tới kỳ dự kiến thuộc khoản nợ.
+    /// </summary>
+    public const string DebtInstallmentManagedByDebt = "This period belongs to a debt; handle it on that debt / Kỳ này thuộc một khoản nợ; hãy xử lý kỳ ở khoản nợ đó";
+    /// <summary>
+    ///     (EN) Link-existing confirmation selected an actual transaction that already holds a debt link.<br />
+    ///     (VI) Xác nhận liên kết giao dịch có sẵn chọn giao dịch thực đang giữ liên kết nợ.
+    /// </summary>
+    public const string DebtLinkedTransactionCannotConfirm = "A transaction linked to a debt cannot confirm an expected transaction / Giao dịch đang gắn với khoản nợ không dùng để xác nhận giao dịch dự kiến được";
+    /// <summary>
+    ///     (EN) A stale original concurrency token rejected a transaction write; the caller should reload the transaction.<br />
+    ///     (VI) Token đồng thời gốc đã cũ khiến thao tác ghi giao dịch bị từ chối; caller cần tải lại giao dịch.
+    /// </summary>
+    public const string TransactionChanged = "The transaction changed while being processed; reload it and try again / Giao dịch đã thay đổi trong lúc xử lý; hãy tải lại rồi thử lại";
 }

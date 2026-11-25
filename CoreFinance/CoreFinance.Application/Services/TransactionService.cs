@@ -1,13 +1,16 @@
 using AutoMapper;
 using CoreFinance.Application.DTOs.Transaction;
+using CoreFinance.Application.Exceptions;
 using CoreFinance.Application.Interfaces;
 using CoreFinance.Application.Services.Base;
 using Shared.EntityFramework.DTOs;
+using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
 using CoreFinance.Domain.UnitOfWorks;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Shared.Contracts.Exceptions;
 using Shared.EntityFramework.BaseEfModels;
 using Shared.EntityFramework.EntityFrameworkUtilities;
 
@@ -86,6 +89,107 @@ public class TransactionService(
         //await RecalculateSubsequentBalancesAsync(request.AccountId, request.TransactionDate);
 
         return Mapper.Map<TransactionViewModel>(entity);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     (EN) A transaction that holds a debt link keeps its owner and rejects a different amount, account, date or owner
+    ///     and any deleted marker; its other fields stay editable.<br />
+    ///     (VI) Giao dịch đang giữ liên kết nợ giữ nguyên owner và từ chối số tiền, tài khoản, ngày hoặc owner khác giá trị
+    ///     đang lưu và mọi dấu xóa; các trường còn lại vẫn sửa được.
+    /// </remarks>
+    /// <exception cref="DebtLinkedTransactionLockedException">
+    ///     (EN) The request changes a locked field of a debt-linked transaction; nothing is written.<br />
+    ///     (VI) Request đổi trường bị khóa của giao dịch đang gắn nợ; không ghi gì.
+    /// </exception>
+    public override async Task<TransactionViewModel?> UpdateAsync(Guid id, TransactionUpdateRequest request)
+    {
+        if (id != request.Id)
+            throw new KeyNotFoundException();
+        ValidateUpdate(request);
+
+        await using var trans = await _unitOfWork.BeginTransactionAsync();
+        try
+        {
+            var entity = await _unitOfWork.Repository<Transaction, Guid>().GetByIdAsync(id);
+            if (entity == null)
+            {
+                logger.LogError("{UpdateAsync} Entity not found for ID: {id}", nameof(UpdateAsync), id);
+                throw new EntityNotFoundException(string.Format(CoreFinanceMessages.EntityNotFoundFormat, id));
+            }
+
+            // Exact comparison on purpose: any difference from the stored value, however small, is a change.
+            if (entity.DebtLinkId != null && (request.SpentAmount != entity.SpentAmount
+                || request.RevenueAmount != entity.RevenueAmount || request.AccountId != entity.AccountId
+                || request.TransactionDate != entity.TransactionDate
+                || (request.UserId != null && request.UserId != entity.UserId) || request.Deleted != null))
+                throw new DebtLinkedTransactionLockedException(entity.DebtLinkKind, entity.DebtLinkPermanent);
+
+            var storedUserId = entity.UserId;
+            Mapper.Map(request, entity);
+            // An omitted user id maps to null and would detach a debt-linked row from its owner.
+            if (entity.DebtLinkId != null && request.UserId == null)
+                entity.UserId = storedUserId;
+
+            if (await _unitOfWork.Repository<Transaction, Guid>().UpdateAsync(entity) == 0)
+                throw new UpdateFailedException(CoreFinanceMessages.EntityUpdateFailed);
+
+            var result = Mapper.Map<TransactionViewModel>(entity);
+            await trans.CommitAsync();
+            return result;
+        }
+        catch
+        {
+            await trans.RollbackAsync();
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     (EN) Reads the transaction within owner scope first; one that holds a debt link is never deleted.<br />
+    ///     (VI) Đọc giao dịch trong phạm vi owner trước; giao dịch đang giữ liên kết nợ không bao giờ bị xóa.
+    /// </remarks>
+    /// <exception cref="ArgumentNullException">
+    ///     (EN) The transaction is missing or outside owner scope.<br />
+    ///     (VI) Giao dịch không tồn tại hoặc ngoài phạm vi owner.
+    /// </exception>
+    /// <exception cref="DebtLinkedTransactionLockedException">
+    ///     (EN) The transaction holds a debt link.<br />
+    ///     (VI) Giao dịch đang giữ liên kết nợ.
+    /// </exception>
+    public override async Task<int?> DeleteSoftAsync(Guid id)
+    {
+        var entity = await _unitOfWork.Repository<Transaction, Guid>().GetByIdAsync(id);
+        ArgumentNullException.ThrowIfNull(entity);
+        ThrowIfDebtLinked(entity);
+        return await base.DeleteSoftAsync(id);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     (EN) Reads the transaction within owner scope first: returns 0 when it is missing or foreign, and never deletes
+    ///     one that holds a debt link.<br />
+    ///     (VI) Đọc giao dịch trong phạm vi owner trước: trả 0 khi không tồn tại hoặc khác owner, và không bao giờ xóa giao
+    ///     dịch đang giữ liên kết nợ.
+    /// </remarks>
+    /// <exception cref="DebtLinkedTransactionLockedException">
+    ///     (EN) The transaction holds a debt link.<br />
+    ///     (VI) Giao dịch đang giữ liên kết nợ.
+    /// </exception>
+    public override async Task<int?> DeleteHardAsync(Guid id)
+    {
+        var entity = await _unitOfWork.Repository<Transaction, Guid>().GetByIdAsync(id);
+        if (entity == null)
+            return 0;
+        ThrowIfDebtLinked(entity);
+        return await base.DeleteHardAsync(id);
+    }
+
+    private static void ThrowIfDebtLinked(Transaction entity)
+    {
+        if (entity.DebtLinkId != null)
+            throw new DebtLinkedTransactionLockedException(entity.DebtLinkKind, entity.DebtLinkPermanent);
     }
 
     /// <summary>
