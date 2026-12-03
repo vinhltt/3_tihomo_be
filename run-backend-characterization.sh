@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts disposable PostgreSQL + RabbitMQ (podman, loopback only), applies each service's own migrations by
+# Starts disposable PostgreSQL + RabbitMQ (Docker, loopback only), applies each service's own migrations by
 # starting the 6 APIs against fixture DBs, runs the characterization tests, then tears everything down.
 # Usage: bash run-backend-characterization.sh --sdk-root <dotnet-root> --results-dir <absolute-dir> [--mode all|characterization] [--keep-up] [--with-observability]
 #   --mode all (default) runs the 8-suite full acceptance; --mode characterization runs only Category=Characterization cases (scoped lane)
@@ -22,7 +22,9 @@ done
 [ -x "$SDK_ROOT/dotnet" ] || { echo "--sdk-root must contain dotnet: '$SDK_ROOT'" >&2; exit 2; }
 case "$RESULTS_DIR" in /*) ;; *) echo "--results-dir must be absolute" >&2; exit 2 ;; esac
 case "$MODE" in all|characterization) ;; *) echo "--mode must be all or characterization" >&2; exit 2 ;; esac
-command -v podman >/dev/null || { echo "podman is required for disposable PostgreSQL/RabbitMQ" >&2; exit 2; }
+command -v docker >/dev/null || { echo "docker is required for disposable PostgreSQL/RabbitMQ" >&2; exit 2; }
+timeout 10 docker info >/dev/null 2>&1 \
+  || { echo "Docker daemon not reachable (not running, or no permission on the socket)" >&2; exit 2; }
 
 cd "$(dirname "$0")" || exit 2
 export DOTNET_ROOT="$SDK_ROOT" PATH="$SDK_ROOT:$PATH" DOTNET_CLI_TELEMETRY_OPTOUT=1 DOTNET_NOLOGO=1 \
@@ -39,49 +41,49 @@ cleanup() {
   for p in "${PIDS[@]}"; do kill "$p" 2>/dev/null; done
   sleep 2; for p in "${PIDS[@]}"; do kill -9 "$p" 2>/dev/null; done
   # label filter: never remove a same-named container this script did not create
-  podman rm -f $(podman ps -aq --filter label=thm2=1 --filter 'name=^thm2-(pg|rmq|tempo|loki)$') >/dev/null 2>&1
+  docker rm -f $(docker ps -aq --filter label=thm2=1 --filter 'name=^thm2-(pg|rmq|tempo|loki)$') >/dev/null 2>&1
 }
 trap cleanup EXIT
 
 # ---- infra: always fresh (disposable; a stopped leftover from a reboot must not be reused) ----
 # Only containers labelled thm2=1 are ever removed; a same-named container we did not create stops the run untouched.
 for c in thm2-pg thm2-rmq thm2-tempo thm2-loki; do
-  if podman container exists "$c" 2>/dev/null; then
-    [ "$(podman inspect -f '{{index .Config.Labels "thm2"}}' "$c" 2>/dev/null)" = 1 ] \
+  if docker container inspect "$c" >/dev/null 2>&1; then
+    [ "$(docker inspect -f '{{index .Config.Labels "thm2"}}' "$c" 2>/dev/null)" = 1 ] \
       || { echo "FAIL: container $c exists but is not labelled thm2=1 (not ours); refusing to remove it" >&2; exit 1; }
-    podman rm -f "$c" >/dev/null 2>&1
+    docker rm -f "$c" >/dev/null 2>&1
   fi
 done
 port_free 5432 || { echo "FAIL: 127.0.0.1:5432 busy (not ours)" >&2; exit 1; }
 port_free 5672 || { echo "FAIL: 127.0.0.1:5672 busy (not ours)" >&2; exit 1; }
-podman run -d --name thm2-pg --label thm2=1 -p 127.0.0.1:5432:5432 -e POSTGRES_USER=postgres \
+docker run -d --name thm2-pg --label thm2=1 -p 127.0.0.1:5432:5432 -e POSTGRES_USER=postgres \
   -e POSTGRES_PASSWORD=$PG_PASS docker.io/library/postgres:17.6 >/dev/null || exit 1
-podman run -d --name thm2-rmq --label thm2=1 -p 127.0.0.1:5672:5672 -e RABBITMQ_DEFAULT_USER=tihomo \
+docker run -d --name thm2-rmq --label thm2=1 -p 127.0.0.1:5672:5672 -e RABBITMQ_DEFAULT_USER=tihomo \
   -e RABBITMQ_DEFAULT_PASS=$RMQ_PASS -e RABBITMQ_DEFAULT_VHOST=/ docker.io/library/rabbitmq:4-management >/dev/null || exit 1
-for i in $(seq 1 60); do podman exec thm2-pg pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
-podman exec thm2-pg pg_isready -U postgres >/dev/null 2>&1 || { echo "FAIL: postgres not ready" >&2; exit 1; }
-for i in $(seq 1 60); do podman exec thm2-rmq rabbitmq-diagnostics -q ping >/dev/null 2>&1 && break; sleep 1; done
+for i in $(seq 1 60); do docker exec thm2-pg pg_isready -U postgres >/dev/null 2>&1 && break; sleep 1; done
+docker exec thm2-pg pg_isready -U postgres >/dev/null 2>&1 || { echo "FAIL: postgres not ready" >&2; exit 1; }
+for i in $(seq 1 60); do docker exec -u rabbitmq thm2-rmq rabbitmq-diagnostics -q ping >/dev/null 2>&1 && break; sleep 1; done
 if [ "$OBS" = 1 ]; then
   # Same Tempo/Loki versions and configs as docker-compose.infras.yml, loopback only
   CFG="$(cd .. && cd .. && pwd)/config"
   for p in 4317 3200 3100; do port_free $p || { echo "FAIL: 127.0.0.1:$p busy (not ours)" >&2; exit 1; }; done
-  podman run -d --name thm2-tempo --label thm2=1 --user root -p 127.0.0.1:4317:4317 -p 127.0.0.1:3200:3200 \
+  docker run -d --name thm2-tempo --label thm2=1 --user root -p 127.0.0.1:4317:4317 -p 127.0.0.1:3200:3200 \
     -v "$CFG/tempo.yml:/etc/tempo/tempo.yaml:ro" docker.io/grafana/tempo:2.8.0 -config.file=/etc/tempo/tempo.yaml >/dev/null || exit 1
-  podman run -d --name thm2-loki --label thm2=1 -p 127.0.0.1:3100:3100 \
+  docker run -d --name thm2-loki --label thm2=1 -p 127.0.0.1:3100:3100 \
     -v "$CFG/loki.yml:/etc/loki/local-config.yaml:ro" docker.io/grafana/loki:3.4.1 -config.file=/etc/loki/local-config.yaml >/dev/null || exit 1
   for i in $(seq 1 90); do [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:3200/ready)" = 200 ] \
     && [ "$(curl -s -m 2 -o /dev/null -w '%{http_code}' http://127.0.0.1:3100/ready)" = 200 ] && break; sleep 1; done
   echo "observability: tempo :3200 (otlp :4317), loki :3100"
 fi
-podman exec thm2-rmq rabbitmq-diagnostics -q ping >/dev/null 2>&1 || { echo "FAIL: rabbitmq not ready" >&2; exit 1; }
+docker exec -u rabbitmq thm2-rmq rabbitmq-diagnostics -q ping >/dev/null 2>&1 || { echo "FAIL: rabbitmq not ready" >&2; exit 1; }
 for d in thm2_identity thm2_corefinance thm2_money thm2_planning; do
-  podman exec thm2-pg psql -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$d'" | grep -q 1 \
-    || podman exec thm2-pg psql -U postgres -tAc "CREATE DATABASE $d" >/dev/null
+  docker exec thm2-pg psql -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$d'" | grep -q 1 \
+    || docker exec thm2-pg psql -U postgres -tAc "CREATE DATABASE $d" >/dev/null
 done
 # Baseline Identity DB (OpenIddict 5.8 schema at migration 20250706135843 + synthetic legacy client/tokens); see Identity/Fixtures/README.md
 FIXTURE="Identity/Fixtures/identity-baseline-openiddict58.sql"
 [ -f "$FIXTURE" ] || { echo "FAIL: baseline fixture missing: $FIXTURE" >&2; exit 1; }
-podman exec -i thm2-pg psql -U postgres -d thm2_identity -v ON_ERROR_STOP=1 -q < "$FIXTURE" >/dev/null \
+docker exec -i thm2-pg psql -U postgres -d thm2_identity -v ON_ERROR_STOP=1 -q < "$FIXTURE" >/dev/null \
   || { echo "FAIL: loading $FIXTURE" >&2; exit 1; }
 echo "identity: loaded baseline fixture (net10 Identity migrates it on start)"
 

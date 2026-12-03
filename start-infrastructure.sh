@@ -15,10 +15,10 @@ fi
 cd "$(dirname "$0")"
 
 echo "📦 Pulling latest Docker images..."
-docker-compose -f docker-compose.infrastructure.yml pull
+docker compose -f docker-compose.infrastructure.yml pull
 
 echo "🏗️ Starting infrastructure services..."
-docker-compose -f docker-compose.infrastructure.yml up -d
+docker compose -f docker-compose.infrastructure.yml up -d
 
 echo "⏳ Waiting for services to be ready..."
 
