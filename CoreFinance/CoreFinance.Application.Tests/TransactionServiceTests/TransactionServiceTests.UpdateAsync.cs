@@ -259,4 +259,132 @@ public partial class TransactionServiceTests
         repoMock.Verify(r => r.GetByIdAsync(It.IsAny<Guid>()), Times.Never);
         repoMock.Verify(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    private static readonly Guid StoredOwnerId = new(11, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0);
+
+    /// <summary>
+    ///     Request owners that must never reach the stored row: omitted, another user, and the empty id. (EN)<br />
+    ///     Owner trong request không bao giờ được ghi vào bản ghi: bỏ trống, người dùng khác và id rỗng. (VI)
+    /// </summary>
+    public static TheoryData<Guid?> IgnoredRequestOwners => new()
+    {
+        null,
+        new Guid(12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0),
+        Guid.Empty
+    };
+
+    /// <summary>
+    ///     Verifies that UpdateAsync writes the stored owner of an ordinary transaction and still applies the other
+    ///     fields when the request owner is omitted, another user or the empty id (null, another Guid, Guid.Empty). (EN)<br />
+    ///     Xác minh rằng UpdateAsync ghi owner đang lưu của giao dịch thường và vẫn áp dụng các trường khác khi owner
+    ///     trong request bị bỏ trống, là người dùng khác hoặc là id rỗng (null, Guid khác, Guid.Empty). (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(IgnoredRequestOwners))]
+    public async Task UpdateAsync_ShouldKeepStoredOwner_WhenRequestOwnerIsOmittedOrDifferent(Guid? requestOwner)
+    {
+        // Arrange
+        var transactionId = Guid.CreateVersion7();
+        var accountId = Guid.CreateVersion7();
+        var updateRequest = new TransactionUpdateRequest
+        {
+            Id = transactionId,
+            AccountId = accountId,
+            UserId = requestOwner,
+            TransactionDate = new DateTime(2026, 3, 15),
+            Description = "Updated Description",
+            RevenueAmount = 0,
+            SpentAmount = 75
+        };
+        var stored = new Transaction
+        {
+            Id = transactionId,
+            AccountId = accountId,
+            UserId = StoredOwnerId,
+            TransactionDate = new DateTime(2026, 3, 15),
+            Description = "Old Description",
+            RevenueAmount = 0,
+            SpentAmount = 10
+        };
+        Transaction? written = null;
+        var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(stored);
+        repoMock.Setup(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()))
+            .Callback<Transaction, CancellationToken>((entity, _) => written = entity)
+            .ReturnsAsync(1);
+        var unitOfWorkMock = new Mock<IUnitOfWork>();
+        unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
+        unitOfWorkMock.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(Mock.Of<IDbContextTransaction>());
+        var service = CreateService(_mapper, unitOfWorkMock.Object, new Mock<ILogger<TransactionService>>().Object);
+
+        // Act
+        var result = await service.UpdateAsync(transactionId, updateRequest);
+
+        // Assert
+        written.Should().NotBeNull();
+        written!.UserId.Should().Be(StoredOwnerId);
+        written.Description.Should().Be("Updated Description");
+        written.SpentAmount.Should().Be(75);
+        result.Should().NotBeNull();
+        result!.UserId.Should().Be(StoredOwnerId);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync applies every field of the request and keeps the owner when the request carries the
+    ///     stored owner. (EN)<br />
+    ///     Xác minh rằng UpdateAsync áp dụng mọi trường của request và giữ nguyên owner khi request mang đúng owner đang
+    ///     lưu. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldUpdateFields_WhenRequestCarriesTheStoredOwner()
+    {
+        // Arrange
+        var transactionId = Guid.CreateVersion7();
+        var oldAccountId = Guid.CreateVersion7();
+        var newAccountId = Guid.CreateVersion7();
+        var updateRequest = new TransactionUpdateRequest
+        {
+            Id = transactionId,
+            AccountId = newAccountId,
+            UserId = StoredOwnerId,
+            TransactionDate = new DateTime(2026, 4, 20),
+            Description = "Updated Description",
+            RevenueAmount = 30,
+            SpentAmount = 75
+        };
+        var stored = new Transaction
+        {
+            Id = transactionId,
+            AccountId = oldAccountId,
+            UserId = StoredOwnerId,
+            TransactionDate = new DateTime(2026, 3, 15),
+            Description = "Old Description",
+            RevenueAmount = 0,
+            SpentAmount = 10
+        };
+        Transaction? written = null;
+        var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(stored);
+        repoMock.Setup(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()))
+            .Callback<Transaction, CancellationToken>((entity, _) => written = entity)
+            .ReturnsAsync(1);
+        var unitOfWorkMock = new Mock<IUnitOfWork>();
+        unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
+        unitOfWorkMock.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(Mock.Of<IDbContextTransaction>());
+        var service = CreateService(_mapper, unitOfWorkMock.Object, new Mock<ILogger<TransactionService>>().Object);
+
+        // Act
+        var result = await service.UpdateAsync(transactionId, updateRequest);
+
+        // Assert
+        written.Should().NotBeNull();
+        written!.UserId.Should().Be(StoredOwnerId);
+        written.AccountId.Should().Be(newAccountId);
+        written.TransactionDate.Should().Be(new DateTime(2026, 4, 20));
+        written.Description.Should().Be("Updated Description");
+        written.RevenueAmount.Should().Be(30);
+        written.SpentAmount.Should().Be(75);
+        result.Should().NotBeNull();
+        result!.UserId.Should().Be(StoredOwnerId);
+    }
 }

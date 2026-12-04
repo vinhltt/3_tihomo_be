@@ -38,12 +38,11 @@ public class FinanceBaselineContractParityTests
     }
 
     [Fact]
-    public async Task Put_Should_Require_Route_Id_Match_And_Keep_Request_UserId()
+    public async Task Put_Should_Require_Route_Id_Match_And_Keep_The_Stored_Owner()
     {
         using var api = await BackendFinanceClient.LoginAsync("tx-put");
         var accountId = await api.CreateAccountAsync("Put account");
         var id = await CreateTx(api, Tx(accountId, "Before update", 1000));
-        var requestUser = Guid.CreateVersion7();
 
         var mismatch = Tx(accountId, "Mismatch", 1);
         mismatch["Id"] = Guid.CreateVersion7().ToString();
@@ -51,14 +50,63 @@ public class FinanceBaselineContractParityTests
 
         var update = Tx(accountId, "After update", 2000);
         update["Id"] = id.ToString();
-        update["UserId"] = requestUser.ToString();
+        update["UserId"] = api.UserId.ToString();
         var put = await api.PutFormAsync($"/api/Transaction/{id}", update);
 
         put.StatusCode.Should().Be(HttpStatusCode.OK, await put.Content.ReadAsStringAsync());
         var row = await BackendFinanceClient.ReadTransactionRowAsync(id);
         row!["description"].Should().Be("After update");
         row["spent_amount"].Should().Be(2000m);
-        row["user_id"].Should().Be(requestUser, "PUT has no POST-style claim override in the baseline");
+        row["user_id"].Should().Be(api.UserId, "the owner is never taken from the update form");
+    }
+
+    [Fact]
+    public async Task Put_Should_Keep_The_Stored_Owner_When_The_Form_Omits_UserId()
+    {
+        using var api = await BackendFinanceClient.LoginAsync("tx-put-omit");
+        var accountId = await api.CreateAccountAsync("Put omit account");
+        var id = await CreateTx(api, Tx(accountId, "Before update", 1000));
+
+        var update = Tx(accountId, "After update", 2000);
+        update["Id"] = id.ToString();
+        var put = await api.PutFormAsync($"/api/Transaction/{id}", update);
+
+        put.StatusCode.Should().Be(HttpStatusCode.OK, await put.Content.ReadAsStringAsync());
+        var row = await BackendFinanceClient.ReadTransactionRowAsync(id);
+        row!["user_id"].Should().Be(api.UserId, "an omitted owner must not clear the stored owner");
+        row["description"].Should().Be("After update");
+        var read = await api.GetAsync($"/api/Transaction/{id}");
+        read.StatusCode.Should().Be(HttpStatusCode.OK, await read.Content.ReadAsStringAsync());
+        JsonDocument.Parse(await read.Content.ReadAsStringAsync()).RootElement.GetProperty("description").GetString()
+            .Should().Be("After update");
+    }
+
+    [Fact]
+    public async Task Put_Should_Keep_The_Stored_Owner_When_The_Form_Names_Another_User()
+    {
+        using var api = await BackendFinanceClient.LoginAsync("tx-put-owner-a");
+        using var other = await BackendFinanceClient.LoginAsync("tx-put-owner-b");
+        var accountId = await api.CreateAccountAsync("Put owner account");
+        var id = await CreateTx(api, Tx(accountId, "Before update", 1000));
+
+        var update = Tx(accountId, "After update", 2000);
+        update["Id"] = id.ToString();
+        update["UserId"] = other.UserId.ToString();
+        var put = await api.PutFormAsync($"/api/Transaction/{id}", update);
+
+        put.StatusCode.Should().Be(HttpStatusCode.OK, await put.Content.ReadAsStringAsync());
+        var row = await BackendFinanceClient.ReadTransactionRowAsync(id);
+        row!["user_id"].Should().Be(api.UserId, "the owner is never taken from the update form");
+        row["description"].Should().Be("After update");
+        (await other.GetAsync($"/api/Transaction/{id}")).StatusCode.Should().NotBe(HttpStatusCode.OK,
+            "the named user must not gain access to the transaction");
+        var otherFilter = await Filter(other, new { });
+        otherFilter.GetProperty("data").EnumerateArray().Select(e => e.GetProperty("id").GetGuid())
+            .Should().NotContain(id);
+        var ownerFilter = await Filter(api, new { });
+        var ownerRow = ownerFilter.GetProperty("data").EnumerateArray()
+            .Single(e => e.GetProperty("id").GetGuid() == id);
+        ownerRow.GetProperty("description").GetString().Should().Be("After update");
     }
 
     [Fact]
