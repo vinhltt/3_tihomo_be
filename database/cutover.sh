@@ -98,8 +98,15 @@ log "step 2 ok: expected database built from V1 on $image"
 PG_HOST=$exp_host PG_PORT=$exp_port PG_DB=expected PG_USER=postgres PG_PASS=$tmp_pass write_pg_env "$work/expected.pgenv"
 
 # --- step 3: drift ---------------------------------------------------------------------------------
-bash "$HERE/tools/schema-diff.sh" "$work/expected.pgenv" "$live_env" | sed "s/^/[cutover:$db] /"
-case ${PIPESTATUS[0]} in
+# An extension only the live DB has (e.g. uuid-ossp from the DB provisioning script) is not app schema: tolerated.
+bash "$HERE/tools/schema-diff.sh" "$work/expected.pgenv" "$live_env" >"$work/diff.out"
+rc=$?
+sed "s/^/[cutover:$db] /" "$work/diff.out"
+if ((rc == 1)) && ! grep -E '^(MISSING|EXTRA) in live: ' "$work/diff.out" | grep -qv '^EXTRA in live: extension '; then
+  log "only extra extensions in live; tolerated"
+  rc=0
+fi
+case $rc in
   0) log "step 3 ok: live schema matches V1" ;;
   1) fail 3 "live schema differs from V1" ;;
   *) fail 3 "schema listing failed" ;;

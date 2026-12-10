@@ -126,7 +126,9 @@ by `cutover.sh` after a drift check. Never enable `baselineOnMigrate`.
 2. **Expected database:** a temporary `postgres:<live major>-alpine` container (`thm25-cutover-<db>-<random>`,
    random password, image pulled only when missing) gets V1 through Flyway. Same major as live, because
    `pg_get_indexdef`/`format_type` run server-side.
-3. **Drift:** `tools/schema-diff.sh` expected vs live; any `MISSING in live` / `EXTRA in live` line stops the cutover.
+3. **Drift:** `tools/schema-diff.sh` expected vs live; any `MISSING in live` / `EXTRA in live` line stops the cutover,
+   except `EXTRA in live: extension <name>`: an extension only the live database has (for example `uuid-ossp`, created by
+   `dev/postgres/init-unified-db.sql` in `identity`) is provisioning, not app schema, and is tolerated.
 4. **Seed (identity only):** `tools/seed-listing.sql` checks that every seed role (id, name) and OAuth client
    (id, client_id) exists on live. Configuration columns and extra rows on live are not compared.
 5. **Baseline:** `flyway baseline -baselineVersion=1 -baselineDescription=cutover-from-efcore` writes one history row;
@@ -138,14 +140,13 @@ the next start. `cutover.sh` is the only caller of `baseline`.
 
 What to do when it fails:
 
-- **Step 1** (EF history behind): redeploy the commit before this release for that service so the old API migrates
-  EF to its last migration, then deploy the new release again.
+- **Step 1** (EF history behind): first deploy a root commit that sets `src/be` to `7f40c1e` and keeps the workflow from before this release (its APIs migrate EF at start-up). The new workflow cannot deploy that be commit: `[8b2]` stops on the missing `pipeline-migrate.sh`. Then deploy the new release again.
 - **Step 3/4** (drift, missing seed): read each reported line, fix the live database or open an issue.
   Never edit V1 to match one drifted environment.
 - A managed database may show `EXTRA` objects owned by the provider; add an explicit allowlist in `cutover.sh`
   only after seeing them on development, reviewed in a PR.
 
-Tests: `bash database/tests/cutover.test.sh` (Docker; 8 scenarios plus secret, leftover and TERM checks).
+Tests: `bash database/tests/cutover.test.sh` (Docker; 10 scenarios plus secret, leftover and TERM checks).
 
 ## Pipeline (deploy-backend-apis.yml, step [8b2/10])
 
@@ -189,8 +190,7 @@ deploying to one environment shares one lock:
 First deploy of this pipeline to an environment: the EF history of each DB must end at the last EF migration that V1
 was built from (identity `20261005142618_UpgradeOpenIddictTokenType`, corefinance
 `20261106090000_AddDebtLinkageToTransactionsAndExpectedTransactions`, i.e. be `develop` at `7f40c1e`). An older history
-stops the cutover at step 1 and no API is replaced. Deploy the release that carries those EF migrations first, then
-deploy again.
+stops the cutover at step 1 and no API is replaced. Deploy a root commit that sets `src/be` to `7f40c1e` and keeps the workflow from before this release (its APIs migrate EF at start-up). The new workflow cannot deploy that be commit: `[8b2]` stops on the missing `pipeline-migrate.sh`. Then deploy the new release again.
 
 When the job lost its connection or timed out, look on the server:
 

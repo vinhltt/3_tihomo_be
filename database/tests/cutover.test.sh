@@ -117,6 +117,18 @@ check "5 nothing written" eval '! has_history c5'
 check "5 no secret in output or docker argv" no_leak
 check "5 no leftovers" no_leftover
 
+echo "# 5b extra extension only (DB provisioning, e.g. uuid-ossp)"
+ef_fixture identity c5b
+psql_admin -d c5b -c 'CREATE EXTENSION "uuid-ossp"' >/dev/null
+run_cutover identity c5b
+check "5b extra extension tolerated, CUTOVER OK" eval '((RC == 0)) && out_has "EXTRA in live: extension uuid-ossp" && out_has "CUTOVER OK" && has_history c5b'
+
+echo "# 5c extra extension plus real drift"
+ef_fixture corefinance c5c
+psql_admin -d c5c -c 'CREATE EXTENSION "uuid-ossp"' -c 'ALTER TABLE public.accounts ADD COLUMN extra_col text' >/dev/null
+run_cutover corefinance c5c
+check "5c still fails at step 3" eval '((RC == 1)) && out_has "CUTOVER FAILED at step 3" && ! has_history c5c'
+
 echo "# 6 seed row missing"
 ef_fixture identity c6
 psql_admin -d c6 -c "DELETE FROM public.roles WHERE id = '22222222-2222-2222-2222-222222222222'" >/dev/null

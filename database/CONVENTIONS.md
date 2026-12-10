@@ -7,15 +7,15 @@ serving traffic. See [README.md](README.md) for the scripts and the pipeline.
 ## Files and versions
 
 - Name: `V<yyyyMMddHHmm>__<snake_case_description>.sql` in the folder of its database, for example
-  `database/corefinance/V202612101530__add_account_note.sql`. The timestamp is the version; take the current UTC time.
+  `database/corefinance/V202612101530__add_account_note.sql`. The timestamp is the version, an integer ordered
+  numerically: it must be greater than every script already merged (README, *Script naming and versions*).
 - One script per change. A script merged into `develop` is never edited, renamed or deleted: Flyway validates
   checksums, and an edited script fails every later deploy. Fix a mistake with a new script.
 - The EF Core model change and its script go in the **same PR**. `SchemaModelGuardTests` (one per service) builds a
   database from the scripts and fails when the model holds a table, column, type, nullability or index that the scripts
   do not create.
-- `dotnet ef dbcontext script` or `dotnet ef migrations script` may produce a draft. Read the draft line by line and
-  keep only what the change needs: EF drafts the whole schema, renames as drop + add, and knows nothing of the binding
-  rules below.
+- `dotnet ef dbcontext script` may produce a draft. Read the draft line by line and keep only what the change needs:
+  it prints the whole schema, and it knows nothing of the binding rules below.
 
 ## Expand / contract
 
@@ -77,6 +77,9 @@ export TIHOMO_DB_NETWORK="$(grep '^COMPOSE_PROJECT_NAME=' .env | cut -d= -f2-)_t
 bash -c 'source src/be/database/lib/flyway.sh && run_flyway corefinance repair'
 # 3. deploy again from GitHub Actions
 ```
+
+`run_flyway` calls `docker` directly (no `sudo` fallback, unlike `pipeline-migrate.sh`): run it as a user that can use
+Docker, or as `sudo -E bash -c '…'` so the exported variables reach it.
 
 Record every manual step (run id or issue link, what was dropped, the `repair` output) in the issue of the failed deploy.
 
