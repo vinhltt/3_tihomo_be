@@ -11,7 +11,7 @@ using Tests.Shared.Helpers;
 namespace CoreFinance.Api.Tests.Integration;
 
 /// <summary>
-/// An actual application host with its own migrated PostgreSQL database and gateway-issued bearer tokens.
+/// An actual application host with its own PostgreSQL database built from the versioned SQL baseline scripts and gateway-issued bearer tokens.
 /// Only the API business calendar is fixed; authentication, hosted timers and worker calendars use the system clock.
 /// </summary>
 internal sealed class Thm3PostgresFixture : IAsyncDisposable
@@ -122,8 +122,8 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
                 fixture._databaseCreated = true;
             }
 
-            await using (var database = fixture.NewDbContext())
-                await database.Database.MigrateAsync();
+            // The schema comes from the same versioned SQL scripts that Flyway applies in deploy, not from EF migrations.
+            await SqlMigrationScripts.ApplyAsync(fixture.ConnectionString, "corefinance");
 
             // Starting the real host also requires the runner's actual RabbitMQ, without sending any HTTP request.
             _ = fixture.Factory.Services;

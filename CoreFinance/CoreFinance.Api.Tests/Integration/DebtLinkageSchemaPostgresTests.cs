@@ -2,8 +2,6 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -11,19 +9,17 @@ namespace CoreFinance.Api.Tests.Integration;
 
 /// <summary>
 ///     (EN) Real PostgreSQL + HTTP proof of the debt linkage schema on transactions and expected transactions: unique
-///     partial indexes, the lookup index, additive Up/Down, payloads that stay unchanged for ordinary rows, public input
+///     partial indexes, the lookup index, additive columns, payloads that stay unchanged for ordinary rows, public input
 ///     that cannot set the linkage, and the fixture's loopback guard. Rows are seeded with raw SQL so the proof does not
 ///     depend on how the entities spell their members.<br />
 ///     (VI) Bằng chứng PostgreSQL + HTTP thật cho schema liên kết nợ trên giao dịch và giao dịch dự kiến: unique index
-///     partial, index tra cứu, Up/Down cộng thêm, payload giữ nguyên với row thường, input công khai không đặt được liên
+///     partial, index tra cứu, cột cộng thêm, payload giữ nguyên với row thường, input công khai không đặt được liên
 ///     kết, và guard loopback của fixture. Row được seed bằng SQL thô nên bằng chứng không phụ thuộc cách entity đặt tên
 ///     thành viên.
 /// </summary>
 [Trait("Category", "Characterization")]
 public sealed class DebtLinkageSchemaPostgresTests
 {
-    private const string PreviousMigration = "20261007120000_EnforceExpectedTransactionIntegrity";
-    private const string DebtLinkageMigration = "20261106090000_AddDebtLinkageToTransactionsAndExpectedTransactions";
     private const string SoftDeletedMarker = "20261123000000";
     private const string GuardTestPassword = "guard-test-secret-value";
 
@@ -489,63 +485,6 @@ public sealed class DebtLinkageSchemaPostgresTests
     }
 
     /// <summary>
-    ///     (EN) Migrating down to the previous migration removes the debt columns and indexes without touching the older
-    ///     indexes or existing rows, and migrating up again restores them on a populated database.<br />
-    ///     (VI) Migrate xuống migration trước xóa các cột và index nợ mà không đụng index cũ hay row hiện có, và migrate lên
-    ///     lại khôi phục chúng trên database đã có dữ liệu.
-    /// </summary>
-    [Fact]
-    public async Task Down_To_The_Previous_Migration_Should_Remove_The_Debt_Schema_And_Up_Should_Restore_It()
-    {
-        // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var owner = Guid.NewGuid();
-        var transactionId = Guid.NewGuid();
-        var linkedTransactionId = Guid.NewGuid();
-        var periodId = Guid.NewGuid();
-        await InsertTransactionAsync(fixture, transactionId, owner);
-        await InsertTransactionAsync(fixture, linkedTransactionId, owner,
-            Uuid("debt_id", Guid.NewGuid()), Uuid("debt_link_id", Guid.NewGuid()), Int("debt_link_kind", (int)DebtLinkKind.Payment));
-        await InsertPendingPeriodAsync(fixture, periodId, owner);
-        var appliedBefore = (await fixture.ReadAsync(db => db.Database.GetAppliedMigrationsAsync())).ToList();
-
-        // Act
-        await MigrateToAsync(fixture, PreviousMigration);
-        var appliedAfterDown = (await fixture.ReadAsync(db => db.Database.GetAppliedMigrationsAsync())).ToList();
-        var transactionColumnsAfterDown = await ReadColumnsAsync(fixture, "transactions", TransactionDebtColumns.Keys);
-        var periodColumnsAfterDown = await ReadColumnsAsync(fixture, "expected_transactions", PeriodDebtColumns.Keys);
-        var debtIndexesAfterDown = await ReadIndexesAsync(fixture, DebtIndexes.Keys);
-        var olderIndexesAfterDown = await ReadIndexesAsync(fixture, ["ux_expected_template_day", "ux_expected_actual_transaction"]);
-        var rowsAfterDown = await ScalarAsync<long>(fixture,
-            "SELECT (SELECT count(*) FROM transactions WHERE user_id = @owner) + " +
-            "(SELECT count(*) FROM expected_transactions WHERE user_id = @owner)",
-            Param("owner", NpgsqlDbType.Uuid, owner));
-        await MigrateToAsync(fixture, null);
-        var appliedAfterUp = (await fixture.ReadAsync(db => db.Database.GetAppliedMigrationsAsync())).ToList();
-        var transactionColumnsAfterUp = await ReadColumnsAsync(fixture, "transactions", TransactionDebtColumns.Keys);
-        var periodColumnsAfterUp = await ReadColumnsAsync(fixture, "expected_transactions", PeriodDebtColumns.Keys);
-        var debtIndexesAfterUp = await ReadIndexesAsync(fixture, DebtIndexes.Keys);
-        var transactionAfterUp = await ReadRowAsync(fixture, TransactionLinkageSql, Param("id", NpgsqlDbType.Uuid, transactionId));
-        var periodAfterUp = await ReadRowAsync(fixture, PeriodScheduleSql, Param("id", NpgsqlDbType.Uuid, periodId));
-
-        // Assert
-        appliedBefore.Should().ContainInOrder(PreviousMigration, DebtLinkageMigration);
-        appliedAfterDown.Should().NotContain(DebtLinkageMigration).And.EndWith(PreviousMigration);
-        transactionColumnsAfterDown.Should().BeEmpty("Down drops every new transaction column");
-        periodColumnsAfterDown.Should().BeEmpty("Down drops every new expected-transaction column");
-        debtIndexesAfterDown.Should().BeEmpty("Down drops every new index");
-        olderIndexesAfterDown.Keys.Should().BeEquivalentTo(
-            new[] { "ux_expected_template_day", "ux_expected_actual_transaction" });
-        rowsAfterDown.Should().Be(3, "Down removes columns only, never rows");
-        appliedAfterUp.Should().Contain(DebtLinkageMigration);
-        transactionColumnsAfterUp.Should().BeEquivalentTo(TransactionDebtColumns);
-        periodColumnsAfterUp.Should().BeEquivalentTo(PeriodDebtColumns);
-        debtIndexesAfterUp.Should().BeEquivalentTo(DebtIndexes);
-        AssertNoTransactionLinkage(transactionAfterUp, "a row that existed before Up");
-        AssertNoPeriodSchedule(periodAfterUp, "a row that existed before Up");
-    }
-
-    /// <summary>
     ///     (EN) The loopback guard rejects a remote, private or multi-host PostgreSQL host before anything runs, and its
     ///     message never echoes the connection string, its host or its password.<br />
     ///     (VI) Guard loopback từ chối host PostgreSQL từ xa, riêng tư hoặc nhiều host trước khi có gì chạy, và thông báo không
@@ -744,13 +683,6 @@ public sealed class DebtLinkageSchemaPostgresTests
         failure.Which.SqlState.Should().Be(PostgresErrorCodes.UniqueViolation);
         failure.Which.ConstraintName.Should().Be(constraintName);
     }
-
-    private static Task MigrateToAsync(Thm3PostgresFixture fixture, string? targetMigration) =>
-        fixture.ReadAsync(async database =>
-        {
-            await database.GetService<IMigrator>().MigrateAsync(targetMigration);
-            return 0;
-        });
 
     private readonly record struct Column(string Name, NpgsqlDbType Type, object? Value);
 

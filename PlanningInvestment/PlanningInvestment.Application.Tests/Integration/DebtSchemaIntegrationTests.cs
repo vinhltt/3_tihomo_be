@@ -22,8 +22,6 @@ namespace PlanningInvestment.Application.Tests.Integration;
 [Trait("Category", "Characterization")]
 public class DebtSchemaIntegrationTests
 {
-    private const string PreviousMigration = "20250623004833_AddSnakeCaseNamingConvention";
-
     // ------------------------------------------------------------------ host
 
     [Theory]
@@ -278,38 +276,6 @@ public class DebtSchemaIntegrationTests
 
         await fixture.ExecuteAsync($"UPDATE debt_payments SET status = 3 WHERE id = '{first}'");
         await SeedPaymentAsync(fixture, ownerA, debtA, 10m, Link);
-    }
-
-    [Fact]
-    public async Task Migration_Should_Backfill_Existing_Debts_And_Keep_The_Name_Of_The_Other_Party_Both_Ways()
-    {
-        await using var fixture = await PlanningInvestmentApiFixture.CreateAsync(PreviousMigration);
-        var active = Guid.NewGuid();
-        var closed = Guid.NewGuid();
-        // 18:30 UTC is already the next calendar day in UTC+7.
-        await fixture.ExecuteAsync($"""
-            INSERT INTO debts (id, user_id, name, debt_type, original_amount, current_balance, creditor, is_active, created_at)
-            VALUES ('{active}', gen_random_uuid(), 'active', 1, 1000, 750, 'Bank A', true, '2026-10-05 18:30:00+00'),
-                   ('{closed}', NULL, 'closed', 1, 500, 0, NULL, false, NULL)
-            """);
-
-        await using (var context = fixture.NewDbContext(null)) await context.Database.MigrateAsync();
-
-        string Row(Guid id) => $"""
-            SELECT concat_ws('|', direction, initial_balance, start_date, status, schedule_version, pending_operation,
-                             labels_sync_pending, coalesce(counterparty, '-'), coalesce(schedule_method::text, '-'))
-            FROM debts WHERE id = '{id}'
-            """;
-        (await fixture.ScalarAsync<string>(Row(active))).Should().Be("0|750.00|2026-10-06|1|0|0|f|Bank A|-");
-        var today = await fixture.ScalarAsync<string>("SELECT ((now() AT TIME ZONE INTERVAL '7 hours')::date)::text");
-        (await fixture.ScalarAsync<string>(Row(closed))).Should().Be($"0|0.00|{today}|3|0|0|f|-|-");
-
-        await using (var context = fixture.NewDbContext(null)) await context.Database.MigrateAsync(PreviousMigration);
-        (await fixture.ScalarAsync<string>($"SELECT creditor FROM debts WHERE id = '{active}'")).Should().Be("Bank A");
-        (await fixture.ScalarAsync<bool>("SELECT to_regclass('debt_payments') IS NULL")).Should().BeTrue();
-
-        await using (var context = fixture.NewDbContext(null)) await context.Database.MigrateAsync();
-        (await fixture.ScalarAsync<string>(Row(active))).Should().Be("0|750.00|2026-10-06|1|0|0|f|Bank A|-");
     }
 
     private static Debt NewDebt(string name) => new()
