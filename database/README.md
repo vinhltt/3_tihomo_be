@@ -2,7 +2,8 @@
 
 Versioned SQL scripts in this folder are the only source of the PostgreSQL schema for the four backend
 databases. They are applied by Flyway OSS, never by the APIs. EF Core stays the runtime ORM only.
-No .NET project references this folder.
+No .NET project references this folder. Before writing a script, read [CONVENTIONS.md](CONVENTIONS.md).
+Local dev databases: `bash dev/postgres/migrate-dev.sh` from the root repository.
 
 ## Layout
 
@@ -11,6 +12,7 @@ database/
 ├── migrate.sh                    # entry point: migrate|info|validate <db-key>...
 ├── cutover.sh                    # one-time EF -> Flyway switch: precheck, drift, seed, baseline
 ├── pipeline-migrate.sh           # deploy step on the server: detached run, per-environment lock, 3 passes
+├── CONVENTIONS.md                # how to write a schema change: naming, expand/contract, break-glass, PR checklist
 ├── lib/
 │   ├── npgsql-connection.sh      # parse_npgsql: Npgsql connection string -> PG_* (never prints values)
 │   ├── flyway.sh                 # run_flyway: the only place that runs the Flyway image
