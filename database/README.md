@@ -10,6 +10,7 @@ No .NET project references this folder.
 database/
 ├── migrate.sh                    # entry point: migrate|info|validate <db-key>...
 ├── cutover.sh                    # one-time EF -> Flyway switch: precheck, drift, seed, baseline
+├── pipeline-migrate.sh           # deploy step on the server: detached run, per-environment lock, 3 passes
 ├── lib/
 │   ├── npgsql-connection.sh      # parse_npgsql: Npgsql connection string -> PG_* (never prints values)
 │   ├── flyway.sh                 # run_flyway: the only place that runs the Flyway image
@@ -20,7 +21,8 @@ database/
 │   └── seed-listing.sql          # identity seed keys checked by cutover.sh
 ├── tests/
 │   ├── npgsql-connection.test.sh # bash tests for parse_npgsql
-│   └── cutover.test.sh           # cutover scenarios against a throwaway PostgreSQL
+│   ├── cutover.test.sh           # cutover scenarios against a throwaway PostgreSQL
+│   └── pipeline-migrate.test.sh  # pipeline-migrate.sh with fake cutover/migrate (no Docker)
 ├── identity/V1__baseline.sql     # schema + seed rows (roles, o_auth_clients)
 ├── corefinance/V1__baseline.sql
 ├── moneymanagement/V1__baseline.sql
@@ -142,6 +144,55 @@ What to do when it fails:
   only after seeing them on development, reviewed in a PR.
 
 Tests: `bash database/tests/cutover.test.sh` (Docker; 8 scenarios plus secret, leftover and TERM checks).
+
+## Pipeline (deploy-backend-apis.yml, step [8b2/10])
+
+The deploy job migrates the databases of the services it deploys (`identity-api` → `identity`,
+`corefinance-api` → `corefinance`) after infrastructure readiness ([8b]) and before any API is built or replaced
+([8c]). A failed migration fails the job: [8c] does not run, the running APIs stay as they are, and Discord reports
+`Database migration failed: <db>, <step>`.
+
+The step only starts and follows a run of `pipeline-migrate.sh` on the server:
+
+1. `pipeline-migrate.sh start <env> <run-id> <db-key>...` starts the run with `setsid nohup` and returns. A cancelled
+   workflow or a dropped SSH session does not stop it.
+2. `pipeline-migrate.sh wait <env> <run-id>` prints the run log until the run ends and exits with its exit code. The step
+   reconnects up to 5 times when SSH drops (exit 255).
+
+The run takes the lock of its environment (a second run waits up to 10 minutes), reads `COMPOSE_PROJECT_NAME` and the
+`<KEY>_DB_CONNECTION_STRING` values from the deploy `.env`, runs Flyway on the compose network
+`<COMPOSE_PROJECT_NAME>_tihomo-network`, pulls an image only when it is missing, and then:
+
+| Pass | Command | For |
+|---|---|---|
+| 1 | `cutover.sh <db>` | every DB, before anything is migrated |
+| 2 | `migrate.sh validate <db>`, `migrate.sh info <db>` | every DB; `info` lists the `Pending` scripts of this run |
+| 3 | `migrate.sh migrate <db>`, then `info` | each DB in turn |
+
+Passes 1 and 2 must pass for every DB before any DB is migrated. Pass 3 is one transaction per DB (`FLYWAY_GROUP`), not
+across DBs: if the second DB fails, the first one stays on its new version, which the expand/contract rule keeps safe for
+the old APIs. Fix it with a new script and deploy again.
+
+State lives next to the per-branch deploy folders, in `<DEPLOY_PATH>/.migrate/<environment>/` (mode 700):
+
+| File | Content |
+|---|---|
+| `lock` | flock of the environment |
+| `<run-id>.log` | full run log (`<run-id>` = `<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`); the newest 20 are kept |
+| `<run-id>.status` | exit code, written when the run ends |
+| `<run-id>.result` | `db=<db> step=<step> version=<version>`, only when the run failed |
+
+When the job lost its connection or timed out, look on the server:
+
+```bash
+bash <deploy-dir>/src/be/database/pipeline-migrate.sh wait <environment> <run-id>   # log + final exit code
+cat <DEPLOY_PATH>/.migrate/<environment>/<run-id>.result
+# current versions (connection strings from the deploy .env, network <COMPOSE_PROJECT_NAME>_tihomo-network)
+bash <deploy-dir>/src/be/database/migrate.sh info identity corefinance
+```
+
+Tests: `bash database/tests/pipeline-migrate.test.sh` (no Docker; start/wait, re-attach after a killed wait, lock
+ordering, failure on the second DB at migrate and at cutover, input and secret checks).
 
 ## Comparing schemas
 
