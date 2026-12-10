@@ -9,15 +9,18 @@ No .NET project references this folder.
 ```text
 database/
 ├── migrate.sh                    # entry point: migrate|info|validate <db-key>...
+├── cutover.sh                    # one-time EF -> Flyway switch: precheck, drift, seed, baseline
 ├── lib/
 │   ├── npgsql-connection.sh      # parse_npgsql: Npgsql connection string -> PG_* (never prints values)
 │   ├── flyway.sh                 # run_flyway: the only place that runs the Flyway image
 │   └── psql.sh                   # write_pg_env, run_psql: pinned psql client image
 ├── tools/
 │   ├── schema-listing.sql        # canonical catalog listing, one line per object
-│   └── schema-diff.sh            # compare two databases by listing
+│   ├── schema-diff.sh            # compare two databases by listing
+│   └── seed-listing.sql          # identity seed keys checked by cutover.sh
 ├── tests/
-│   └── npgsql-connection.test.sh # bash tests for parse_npgsql
+│   ├── npgsql-connection.test.sh # bash tests for parse_npgsql
+│   └── cutover.test.sh           # cutover scenarios against a throwaway PostgreSQL
 ├── identity/V1__baseline.sql     # schema + seed rows (roles, o_auth_clients)
 ├── corefinance/V1__baseline.sql
 ├── moneymanagement/V1__baseline.sql
@@ -103,6 +106,42 @@ recorded as failed and needs manual cleanup plus `repair`. Keep CIC out of norma
 `flyway_schema_history` fails (`Found non-empty schema(s) "public" but no schema history table`).
 V1 therefore never runs on a live database that was created by EF; such databases are baselined at version 1
 by `cutover.sh` after a drift check. Never enable `baselineOnMigrate`.
+
+## Cutover (EF-managed database → Flyway)
+
+`cutover.sh <db-key>` runs before `migrate.sh` on every deploy and is safe to repeat. Same inputs as `migrate.sh`.
+
+| Live state | Result |
+|---|---|
+| `flyway_schema_history` exists | `already cut over`, exit 0 |
+| `public` has no table | `empty schema, migrate will apply V1`, exit 0 |
+| tables, no `flyway_schema_history` | steps 1–5 below; `CUTOVER OK` (exit 0) or `CUTOVER FAILED at step <n>` (exit 1) |
+
+1. **Precheck:** the last row of `__EFMigrationsHistory` must be the last EF migration of the database (table in
+   *How the baselines were generated*). Only `SELECT` touches that table; it is kept as is.
+2. **Expected database:** a temporary `postgres:<live major>-alpine` container (`thm25-cutover-<db>-<random>`,
+   random password, image pulled only when missing) gets V1 through Flyway. Same major as live, because
+   `pg_get_indexdef`/`format_type` run server-side.
+3. **Drift:** `tools/schema-diff.sh` expected vs live; any `MISSING in live` / `EXTRA in live` line stops the cutover.
+4. **Seed (identity only):** `tools/seed-listing.sql` checks that every seed role (id, name) and OAuth client
+   (id, client_id) exists on live. Configuration columns and extra rows on live are not compared.
+5. **Baseline:** `flyway baseline -baselineVersion=1 -baselineDescription=cutover-from-efcore` writes one history row;
+   V1 does not run. `info` must then show the Baseline row.
+
+A failed step writes nothing to the live database. Env-files and listings live in a mode-700 temp dir; the temp
+container and the dir are removed on exit, INT, TERM and HUP, and containers left by a killed run are removed at
+the next start. `cutover.sh` is the only caller of `baseline`.
+
+What to do when it fails:
+
+- **Step 1** (EF history behind): redeploy the commit before this release for that service so the old API migrates
+  EF to its last migration, then deploy the new release again.
+- **Step 3/4** (drift, missing seed): read each reported line, fix the live database or open an issue.
+  Never edit V1 to match one drifted environment.
+- A managed database may show `EXTRA` objects owned by the provider; add an explicit allowlist in `cutover.sh`
+  only after seeing them on development, reviewed in a PR.
+
+Tests: `bash database/tests/cutover.test.sh` (Docker; 8 scenarios plus secret, leftover and TERM checks).
 
 ## Comparing schemas
 
