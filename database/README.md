@@ -173,7 +173,9 @@ Passes 1 and 2 must pass for every DB before any DB is migrated. Pass 3 is one t
 across DBs: if the second DB fails, the first one stays on its new version, which the expand/contract rule keeps safe for
 the old APIs. Fix it with a new script and deploy again.
 
-State lives next to the per-branch deploy folders, in `<DEPLOY_PATH>/.migrate/<environment>/` (mode 700):
+State lives next to the per-branch deploy folders, in `<DEPLOY_PATH>/.migrate/<environment>/` (mode 700). The script
+derives `<DEPLOY_PATH>` by removing `/deploy_<DEPLOY_BRANCH>` (from `.env`) from its deploy folder, so every branch
+deploying to one environment shares one lock:
 
 | File | Content |
 |---|---|

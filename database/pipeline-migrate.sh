@@ -5,7 +5,8 @@
 #   pipeline-migrate.sh wait  <environment> <run-id>              print the run log until it ends; exit with its code
 #   pipeline-migrate.sh run   <environment> <run-id> <db-key>...  the detached body (started by "start")
 # Inputs: <deploy-dir>/.env with COMPOSE_PROJECT_NAME and <KEY>_DB_CONNECTION_STRING='...' (one pair of single quotes).
-# State:  <deploy-dir>/../.migrate/<environment>/ shared by every branch deploying to that environment:
+# State:  <DEPLOY_PATH>/.migrate/<environment>/ shared by every branch deploying to that environment, where
+#         <deploy-dir> = <DEPLOY_PATH>/deploy_<DEPLOY_BRANCH> (DEPLOY_BRANCH from .env; it may contain "/"):
 #         lock, <run-id>.log, <run-id>.status (exit code), <run-id>.result (db= step= version=, on failure only).
 # A run waits for the previous run of the same environment (flock), then: pass 1 cutover.sh for every DB,
 # pass 2 migrate.sh validate + info for every DB, pass 3 migrate.sh migrate per DB, then info.
@@ -24,7 +25,15 @@ run_id=${3:-}
 [[ $env_name =~ ^[a-z0-9]+$ ]] || usage
 [[ $run_id =~ ^[A-Za-z0-9_-]+$ ]] || usage
 shift 3 2>/dev/null || usage
-STATE="$(dirname "$DEPLOY_DIR")/.migrate/$env_name"
+# The lock must be shared by every branch: strip /deploy_<branch> (the branch may hold "/") to reach DEPLOY_PATH
+branch=$(grep -m1 '^DEPLOY_BRANCH=' "$DEPLOY_DIR/.env" 2>/dev/null | cut -d= -f2-)
+branch=${branch#\"}
+branch=${branch%\"}
+if [[ -z $branch || $DEPLOY_DIR != */deploy_"$branch" ]]; then
+  echo "cannot derive DEPLOY_PATH: $DEPLOY_DIR does not end with /deploy_<DEPLOY_BRANCH from .env>" >&2
+  exit 1
+fi
+STATE="${DEPLOY_DIR%/deploy_"$branch"}/.migrate/$env_name"
 LOG="$STATE/$run_id.log"
 STATUS="$STATE/$run_id.status"
 RESULT="$STATE/$run_id.result"

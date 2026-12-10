@@ -14,6 +14,7 @@ cp "$DB_DIR/pipeline-migrate.sh" "$D/"
 cp -r "$DB_DIR/lib" "$D/"
 cat >"$T/deploy_x/.env" <<EOF
 COMPOSE_PROJECT_NAME=tihomo_test
+DEPLOY_BRANCH="x"
 IDENTITY_DB_CONNECTION_STRING='Host=db;Database=i;Username=u;Password=$SENT'
 COREFINANCE_DB_CONNECTION_STRING='Host=db;Database=c;Username=u;Password=$SENT'
 EOF
@@ -91,6 +92,18 @@ bash "$PM" start test r6 'identity;id' >/dev/null 2>&1; rc=$?
 check "bad db-key rejected" "[[ $rc -eq 2 && ! -e \"$STATE/r6.log\" ]]"
 check "no secret in any log" "! grep -rqF 'Sent1nel' \"$STATE\""
 check "state dir mode 700" "[[ \$(stat -c %a \"$STATE\") == 700 ]]"
+
+# a branch with "/" (deploy_feature/thm-25) shares the state root of the other branches
+B="$T/deploy_feature/thm-25"
+mkdir -p "$B/src/be"
+cp -r "$T/deploy_x/src/be/database" "$B/src/be/"
+sed 's|^DEPLOY_BRANCH=.*|DEPLOY_BRANCH="feature/thm-25"|' "$T/deploy_x/.env" >"$B/.env"
+bash "$B/src/be/database/pipeline-migrate.sh" start test r7 identity >/dev/null
+bash "$B/src/be/database/pipeline-migrate.sh" wait test r7 >/dev/null; rc=$?
+check "slash branch uses the shared state root" "[[ $rc -eq 0 && -f \"$STATE/r7.status\" && ! -d \"$T/deploy_feature/.migrate\" ]]"
+sed -i 's|^DEPLOY_BRANCH=.*|DEPLOY_BRANCH="other"|' "$B/.env"
+bash "$B/src/be/database/pipeline-migrate.sh" start test r8 identity >/dev/null 2>&1; rc=$?
+check "deploy dir not matching DEPLOY_BRANCH is refused" "[[ $rc -eq 1 ]]"
 
 echo "pass=$PASS fail=$FAIL"
 [[ $FAIL -eq 0 ]]
