@@ -182,7 +182,13 @@ deploying to one environment shares one lock:
 | `lock` | flock of the environment |
 | `<run-id>.log` | full run log (`<run-id>` = `<GITHUB_RUN_ID>-<GITHUB_RUN_ATTEMPT>`); the newest 20 are kept |
 | `<run-id>.status` | exit code, written when the run ends |
-| `<run-id>.result` | `db=<db> step=<step> version=<version>`, only when the run failed |
+| `<run-id>.result` | `db=<db> step=<step> version=<version>`, only when the run failed; `version=none` means the DB has no Flyway version yet (still EF-managed) |
+
+First deploy of this pipeline to an environment: the EF history of each DB must end at the last EF migration that V1
+was built from (identity `20261005142618_UpgradeOpenIddictTokenType`, corefinance
+`20261106090000_AddDebtLinkageToTransactionsAndExpectedTransactions`, i.e. be `develop` at `7f40c1e`). An older history
+stops the cutover at step 1 and no API is replaced. Deploy the release that carries those EF migrations first, then
+deploy again.
 
 When the job lost its connection or timed out, look on the server:
 

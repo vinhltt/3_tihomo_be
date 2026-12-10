@@ -60,11 +60,15 @@ env_value() {
   printf '%s' "$line"
 }
 
-# current Flyway version of one DB, "unknown" when it cannot be read
+# current Flyway version of one DB as one token: "none" before the first Flyway version, "unknown" when unreadable
 db_version() {
   local v
   v=$(bash "$HERE/migrate.sh" info "$1" 2>/dev/null | sed -n 's/^Schema version: *//p' | tail -n1)
-  printf '%s' "${v:-unknown}"
+  case $v in
+    '<< Empty Schema >>') v=none ;;
+    '' | *[!0-9.]*) v=unknown ;;
+  esac
+  printf '%s' "$v"
 }
 
 failed() { # failed <db> <step>

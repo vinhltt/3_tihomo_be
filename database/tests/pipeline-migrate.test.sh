@@ -29,7 +29,7 @@ EOF
 cat >"$D/migrate.sh" <<'EOF'
 #!/usr/bin/env bash
 echo "${FAKE_TAG:-x} $1 $2" >>"$FAKE_CALLS"
-[[ $1 == info ]] && echo "Schema version: 1"
+[[ $1 == info ]] && echo "Schema version: ${FAKE_VERSION:-1}"
 [[ $1 == migrate && ${FAKE_MIGRATE_FAIL:-} == "$2" ]] && exit 1
 exit 0
 EOF
@@ -84,6 +84,11 @@ bash "$PM" wait test r5 >/dev/null; rc=$?
 check "5 status 1" "[[ $rc -eq 1 ]]"
 check "5 no migrate call" "! grep -q ' migrate ' \"$FAKE_CALLS\""
 check "5 result step cutover" "grep -q 'db=corefinance step=cutover' \"$STATE/r5.result\""
+
+# 5b. a DB still on EF has no Flyway version: the result keeps one token per field
+FAKE_CUTOVER_FAIL=corefinance FAKE_VERSION='<< Empty Schema >>' bash "$PM" start test r5b identity corefinance >/dev/null
+bash "$PM" wait test r5b >/dev/null
+check "5b empty schema reported as version=none" "grep -qx 'db=corefinance step=cutover version=none' \"$STATE/r5b.result\""
 
 # input checks and secrets
 bash "$PM" start test 'r;x' identity >/dev/null 2>&1; rc=$?
