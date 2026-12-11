@@ -11,16 +11,18 @@ namespace Tests.Shared.Helpers;
 /// </summary>
 /// <remarks>
 ///     (EN) Test-only runner for short-lived databases: no history table, one transaction per file, scripts ordered by
-///     integer version exactly as Flyway orders them. A future script with a data backfill is tested by applying up to
-///     the previous version, inserting rows, applying the rest and asserting:
-///     <c>ApplyAsync(cs, key, targetVersion: n - 1)</c>, insert, <c>ApplyAsync(cs, key)</c>, assert.<br/>
+///     integer version exactly as Flyway orders them. Because there is no history table, a second call must skip what
+///     the first one applied. A future script with a data backfill is tested by applying up to the previous version,
+///     inserting rows, applying the rest and asserting:
+///     <c>ApplyAsync(cs, key, targetVersion: n - 1)</c>, insert, <c>ApplyAsync(cs, key, fromVersion: n - 1)</c>, assert.<br/>
 ///     (VI) Runner chỉ dùng cho DB test sống ngắn: không có bảng lịch sử, mỗi file một transaction, sắp theo version số
-///     nguyên giống Flyway. Script sau này có backfill dữ liệu thì test bằng cách áp tới version trước, insert dữ liệu,
-///     áp phần còn lại rồi assert: <c>ApplyAsync(cs, key, targetVersion: n - 1)</c>, insert, <c>ApplyAsync(cs, key)</c>, assert.
+///     nguyên giống Flyway. Vì không có bảng lịch sử, lần gọi thứ hai phải bỏ qua phần lần đầu đã áp. Script sau này có
+///     backfill dữ liệu thì test bằng cách áp tới version trước, insert dữ liệu, áp phần còn lại rồi assert:
+///     <c>ApplyAsync(cs, key, targetVersion: n - 1)</c>, insert, <c>ApplyAsync(cs, key, fromVersion: n - 1)</c>, assert.
 /// </remarks>
 public static class SqlMigrationScripts
 {
-    private static readonly Regex VersionedName = new(@"^V(\d+)__.+\.sql$", RegexOptions.CultureInvariant);
+    private static readonly Regex VersionedName = new(@"^V([0-9]+)__[a-z0-9_]+\.sql$", RegexOptions.CultureInvariant);
 
     /// <summary>
     ///     The <c>database</c> folder of the be repository, found by walking up from the test binaries to
@@ -48,18 +50,37 @@ public static class SqlMigrationScripts
     }
 
     /// <summary>
-    ///     Applies <c>V&lt;n&gt;__*.sql</c> of one database in version order, each file in its own transaction (EN)<br/>
-    ///     Áp các file <c>V&lt;n&gt;__*.sql</c> của một DB theo thứ tự version, mỗi file một transaction (VI)
+    ///     Applies <c>V&lt;n&gt;__*.sql</c> of one database in version order, each file in its own transaction; only
+    ///     versions with <c>fromVersion &lt; version &lt;= targetVersion</c>, a <c>null</c> bound meaning no bound (EN)<br/>
+    ///     Áp các file <c>V&lt;n&gt;__*.sql</c> của một DB theo thứ tự version, mỗi file một transaction; chỉ các version thỏa
+    ///     <c>fromVersion &lt; version &lt;= targetVersion</c>, cận nào <c>null</c> thì bỏ cận đó (VI)
     /// </summary>
     /// <param name="connectionString">Npgsql connection string of an empty test database.</param>
     /// <param name="dbKey">Script folder name: <c>identity</c>, <c>corefinance</c>, <c>moneymanagement</c>, <c>planninginvestment</c>.</param>
-    /// <param name="targetVersion">Highest version to apply; <c>null</c> applies every script.</param>
+    /// <param name="targetVersion">
+    ///     (EN) Highest version to apply; <c>null</c> applies up to the last script.<br/>
+    ///     (VI) Version cao nhất được áp; <c>null</c> áp tới script cuối.
+    /// </param>
+    /// <param name="fromVersion">
+    ///     (EN) Version already applied by an earlier call; only later versions are applied. <c>null</c> starts at the first
+    ///     script. Second step of a backfill test: <c>ApplyAsync(cs, key, fromVersion: n - 1)</c>.<br/>
+    ///     (VI) Version mà lần gọi trước đã áp; chỉ áp các version sau nó. <c>null</c> bắt đầu từ script đầu tiên. Bước thứ
+    ///     hai của test backfill: <c>ApplyAsync(cs, key, fromVersion: n - 1)</c>.
+    /// </param>
+    /// <exception cref="ArgumentException"><paramref name="fromVersion"/> is not lower than <paramref name="targetVersion"/>.</exception>
     /// <exception cref="InvalidOperationException">
-    ///     A <c>.sql</c> file does not match <c>V&lt;n&gt;__&lt;name&gt;.sql</c>, two files share a version, or a script fails
-    ///     (the failing file is rolled back and named in the message).
+    ///     A <c>.sql</c> file does not match <c>^V[0-9]+__[a-z0-9_]+\.sql$</c> (the deploy wrapper's allowlist), two files
+    ///     share a version, or a script fails (the failing file is rolled back and named in the message).
     /// </exception>
-    public static async Task ApplyAsync(string connectionString, string dbKey, long? targetVersion = null)
+    public static async Task ApplyAsync(
+        string connectionString, string dbKey, long? targetVersion = null, long? fromVersion = null)
     {
+        if (fromVersion >= targetVersion)
+        {
+            throw new ArgumentException(
+                $"fromVersion ({fromVersion}) must be lower than targetVersion ({targetVersion}).", nameof(fromVersion));
+        }
+
         var folder = Path.Combine(ScriptRoot(), dbKey);
         if (!Directory.Exists(folder))
         {
@@ -73,7 +94,7 @@ public static class SqlMigrationScripts
             var match = VersionedName.Match(name);
             if (!match.Success)
             {
-                throw new InvalidOperationException($"Invalid migration script name: {name} (expected V<n>__<name>.sql)");
+                throw new InvalidOperationException($"Invalid migration script name: {name} (expected {VersionedName})");
             }
 
             var version = long.Parse(match.Groups[1].Value);
@@ -88,6 +109,11 @@ public static class SqlMigrationScripts
         await connection.OpenAsync();
         foreach (var (version, path) in scripts)
         {
+            if (version <= fromVersion)
+            {
+                continue;
+            }
+
             if (version > targetVersion)
             {
                 break;
