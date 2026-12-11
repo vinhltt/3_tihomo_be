@@ -1,7 +1,7 @@
 #!/bin/bash
 
 # TiHoMo Infrastructure Startup Script
-# Starts all infrastructure services cho message queue testing
+# Starts the local dev infrastructure (PostgreSQL, pgAdmin, RabbitMQ, observability). Needs .env (cp .env.example .env)
 
 echo "🚀 Starting TiHoMo Infrastructure Services..."
 
@@ -14,6 +14,11 @@ fi
 # Navigate to BE directory
 cd "$(dirname "$0")"
 
+if [ ! -f .env ]; then
+    echo "❌ Missing .env. Run: cp .env.example .env"
+    exit 1
+fi
+
 echo "📦 Pulling latest Docker images..."
 docker compose -f docker-compose.infrastructure.yml pull
 
@@ -24,7 +29,7 @@ echo "⏳ Waiting for services to be ready..."
 
 # Wait for PostgreSQL
 echo "🐘 Waiting for PostgreSQL..."
-until docker exec tihomo-postgres pg_isready -U tihomo -d TiHoMo_Dev > /dev/null 2>&1; do
+until docker compose -f docker-compose.infrastructure.yml exec -T postgres pg_isready -h 127.0.0.1 -U postgres > /dev/null 2>&1; do
     echo "  - PostgreSQL is starting up..."
     sleep 2
 done
@@ -73,13 +78,11 @@ echo "  📝 Loki:                http://localhost:3100"
 echo ""
 echo "💾 Database Connection:"
 echo "  🐘 PostgreSQL:          localhost:5432"
-echo "     CoreFinance DB:      TiHoMo_CoreFinance_Dev"
-echo "     ExcelApi DB:         TiHoMo_ExcelApi_Dev"
-echo "     Username:            tihomo"
-echo "     Password:            tihomo123"
+echo "     Databases:           identity, corefinance, db_money, db_planning, db_reporting"
+echo "     Users/passwords:     see .env"
+echo "  🛠️ pgAdmin:             http://127.0.0.1:5050 (admin@tihomo.com, PGADMIN_PASSWORD in .env)"
 echo ""
 echo "🔧 Next Steps:"
-echo "  1. Start ExcelApi service: cd ExcelApi && dotnet run"
-echo "  2. Start CoreFinance service: cd CoreFinance && dotnet run"
-echo "  3. Test message queue flow by uploading Excel file"
+echo "  1. Apply the schema: bash database/migrate.sh migrate identity corefinance moneymanagement planninginvestment"
+echo "  2. Start a service, for example: cd CoreFinance && dotnet run"
 echo ""

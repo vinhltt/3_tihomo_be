@@ -4,7 +4,6 @@ using CoreFinance.Api.Infrastructures.Middlewares;
 using CoreFinance.Api.Infrastructures.Modules;
 using CoreFinance.Api.Infrastructures.ServicesExtensions;
 using CoreFinance.Api.Middleware;
-using CoreFinance.Infrastructure;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Diagnostics.HealthChecks;
@@ -16,70 +15,10 @@ using CoreFinance.Api.Configuration;
 using CoreFinance.Api.Extensions;
 using Shared.Contracts.ConfigurationOptions;
 using Shared.Contracts.Utilities;
-using Shared.EntityFramework.Services;
 
 using System.Text.Json;
 
 using Microsoft.AspNetCore.Diagnostics.HealthChecks;
-
-static async Task MigrateDatabaseWithLockAsync(IHost host)
-{
-    using var scope = host.Services.CreateScope();
-    var services = scope.ServiceProvider;
-    var logger = services.GetRequiredService<ILogger<Program>>();
-
-    var environment = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
-
-    // Skip auto-migration in Production
-    if (environment == "Production")
-    {
-        logger.LogWarning("⚠️ Running in Production. Auto-migration is DISABLED. Please run migrations manually.");
-        logger.LogWarning("🔧 Use 'dotnet ef database update' to apply migrations before deployment.");
-        return;
-    }
-
-    // Skip in Testing environment
-    if (environment == "Testing")
-    {
-        logger.LogInformation("🧪 Running in Testing environment. Skipping auto-migration.");
-        return;
-    }
-
-    logger.LogInformation("🔄 Starting database migration for CoreFinance service...");
-
-    try
-    {
-        var context = services.GetRequiredService<CoreFinanceDbContext>();
-        var migrationService = new DatabaseMigrationService();
-
-        var result = await migrationService.MigrateWithLockAsync(
-            context,
-            "CoreFinance",
-            logger);
-
-        if (result.Success)
-        {
-            var status = result.PerformedMigration ? "performed migration" : "verified migrations";
-            logger.LogInformation("✅ CoreFinance service started successfully - {Status}", status);
-        }
-        else
-        {
-            logger.LogError("❌ CoreFinance migration failed: {Error}", result.ErrorMessage);
-            if (environment != "Production")
-            {
-                throw new InvalidOperationException($"Database migration failed: {result.ErrorMessage}");
-            }
-        }
-    }
-    catch (Exception ex)
-    {
-        logger.LogError(ex, "❌ CoreFinance migration error: {Message}", ex.Message);
-        if (environment != "Production")
-        {
-            throw;
-        }
-    }
-}
 
 var env = Environment.GetEnvironmentVariable("ASPNETCORE_ENVIRONMENT");
 var configuration = new ConfigurationBuilder()
@@ -272,12 +211,6 @@ app.MapHealthChecks("/health", new HealthCheckOptions
 // Note: no metrics exporter. Baseline net9 had no scrape endpoint (/metrics 404); beta Prometheus exporter removed in THM-2
 
 app.MapControllers();
-
-// Skip database migration in Testing environment
-if (app.Environment.EnvironmentName != "Testing")
-{
-    await MigrateDatabaseWithLockAsync(app);
-}
 
 
 try

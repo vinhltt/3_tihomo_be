@@ -18,8 +18,8 @@ using Tests.Shared.Helpers;
 namespace PlanningInvestment.Application.Tests.Integration;
 
 /// <summary>
-///     The real PlanningInvestment host with its own migrated PostgreSQL database on loopback. (EN)<br />
-///     Host PlanningInvestment thật với database PostgreSQL riêng, đã migrate, trên loopback. (VI)
+///     The real PlanningInvestment host with its own PostgreSQL database on loopback, schema built from the SQL scripts. (EN)<br />
+///     Host PlanningInvestment thật với database PostgreSQL riêng trên loopback, schema dựng từ script SQL. (VI)
 /// </summary>
 internal sealed class PlanningInvestmentApiFixture : IAsyncDisposable
 {
@@ -49,8 +49,8 @@ internal sealed class PlanningInvestmentApiFixture : IAsyncDisposable
     /// <summary>The host of most tests; it also serves the probe controller of this assembly.</summary>
     public WebApplicationFactory<Program> Factory { get; }
 
-    /// <summary>Creates the database, migrated to the latest migration unless an older one is named.</summary>
-    public static async Task<PlanningInvestmentApiFixture> CreateAsync(string? targetMigration = null)
+    /// <summary>Creates the database and builds its schema from database/planninginvestment/V*.sql.</summary>
+    public static async Task<PlanningInvestmentApiFixture> CreateAsync()
     {
         var fixture = new PlanningInvestmentApiFixture();
         try
@@ -63,8 +63,7 @@ internal sealed class PlanningInvestmentApiFixture : IAsyncDisposable
                 fixture._databaseCreated = true;
             }
 
-            await using var context = fixture.NewDbContext(null);
-            await context.Database.MigrateAsync(targetMigration);
+            await SqlMigrationScripts.ApplyAsync(fixture.ConnectionString, "planninginvestment");
             return fixture;
         }
         catch

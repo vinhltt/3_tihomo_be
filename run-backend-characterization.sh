@@ -1,11 +1,10 @@
 #!/usr/bin/env bash
-# Starts disposable PostgreSQL + RabbitMQ (Docker, loopback only), applies each service's own migrations by
-# starting the 6 APIs against fixture DBs, runs the characterization tests, then tears everything down.
+# Starts disposable PostgreSQL + RabbitMQ (Docker, loopback only), builds the 4 thm2_* schemas with database/migrate.sh
+# (the Flyway runner the deploy pipeline uses; the APIs no longer migrate), starts the 6 APIs, runs the tests, then tears
+# everything down.
 # Usage: bash run-backend-characterization.sh --sdk-root <dotnet-root> --results-dir <absolute-dir> [--mode all|characterization] [--keep-up] [--with-observability]
 #   --mode all (default) runs the 8-suite full acceptance; --mode characterization runs only Category=Characterization cases (scoped lane)
 #   --with-observability  also start Tempo (OTLP :4317) and Loki (:3100) from ../../config
-# thm2_identity is ALWAYS restored from Identity/Fixtures/identity-baseline-openiddict58.sql: a schema + legacy rows written by the
-# OpenIddict 5.8 / net9 baseline, so the net10 Identity migration and OpenIddictStoreParityTests run against real legacy data.
 # Never touches existing containers/volumes: only containers labelled thm2=1 created here are removed.
 set -u
 SDK_ROOT="" RESULTS_DIR="" KEEP=0 OBS=0 MODE="all"
@@ -80,12 +79,15 @@ for d in thm2_identity thm2_corefinance thm2_money thm2_planning; do
   docker exec thm2-pg psql -U postgres -tAc "SELECT 1 FROM pg_database WHERE datname='$d'" | grep -q 1 \
     || docker exec thm2-pg psql -U postgres -tAc "CREATE DATABASE $d" >/dev/null
 done
-# Baseline Identity DB (OpenIddict 5.8 schema at migration 20250706135843 + synthetic legacy client/tokens); see Identity/Fixtures/README.md
-FIXTURE="Identity/Fixtures/identity-baseline-openiddict58.sql"
-[ -f "$FIXTURE" ] || { echo "FAIL: baseline fixture missing: $FIXTURE" >&2; exit 1; }
-docker exec -i thm2-pg psql -U postgres -d thm2_identity -v ON_ERROR_STOP=1 -q < "$FIXTURE" >/dev/null \
-  || { echo "FAIL: loading $FIXTURE" >&2; exit 1; }
-echo "identity: loaded baseline fixture (net10 Identity migrates it on start)"
+# Schema from database/<db>/V*.sql through the deploy runner (Flyway container on the host network); a failure stops the run
+for pair in identity:thm2_identity corefinance:thm2_corefinance moneymanagement:thm2_money planninginvestment:thm2_planning; do
+  key=${pair%%:*} db=${pair##*:}
+  var="$(echo "$key" | tr '[:lower:]' '[:upper:]')_DB_CONNECTION_STRING"
+  env "$var=$PG;Database=$db" TIHOMO_DB_NETWORK=host bash database/migrate.sh migrate "$key" \
+    > "$RESULTS_DIR/services/migrate-$key.log" 2>&1 \
+    || { echo "FAIL: database/migrate.sh migrate $key (see $RESULTS_DIR/services/migrate-$key.log)" >&2; exit 1; }
+done
+echo "schema: thm2_* built from database/<db>/V*.sql"
 
 # ---- one shared signing config so a gateway-issued token validates everywhere ----
 JWT_SECRET="ThisIsAVerySecretKeyForJWTTokenGenerationAndValidation123456789"

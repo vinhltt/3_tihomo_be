@@ -4,23 +4,20 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using OpenIddict.Abstractions;
-using OpenIddict.EntityFrameworkCore.Models;
 
 namespace Identity.Application.Tests.Integration;
 
 /// <summary>
-///     Characterization: OpenIddict application/token stores on a real PostgreSQL clone of baseline data (EN)<br/>
-///     Characterization: store application/token của OpenIddict trên PostgreSQL clone dữ liệu baseline (VI)
+///     Characterization: OpenIddict application/token stores on a real PostgreSQL Identity database (EN)<br/>
+///     Characterization: store application/token của OpenIddict trên DB Identity PostgreSQL thật (VI)
 /// </summary>
 /// <remarks>
-///     Requires TIHOMO_TEST_IDENTITY_DB (migrated Identity schema). Legacy rows seeded by the 5.8 baseline are read back,
-///     updated and revoked through the current managers; nothing here is a forwarding/mock test.
+///     Requires TIHOMO_TEST_IDENTITY_DB (Identity schema applied from database/identity/V*.sql). Rows are created, read
+///     back and revoked through the current managers; nothing here is a forwarding/mock test.
 /// </remarks>
 [Trait("Category", "Characterization")]
 public class OpenIddictStoreParityTests
 {
-    private const string LegacyClientId = "thm2-legacy-client";
-
     private static ServiceProvider Services()
     {
         var cs = Environment.GetEnvironmentVariable("TIHOMO_TEST_IDENTITY_DB") is { Length: > 0 } v
@@ -63,7 +60,7 @@ public class OpenIddictStoreParityTests
         ]);
         (await apps.GetRedirectUrisAsync(reloaded!)).Should().ContainSingle().Which.Should().Be("https://localhost/callback");
 
-        // A URI-style token type longer than the old 50-char column: requires the width migration.
+        // A URI-style token type longer than the old 50-char column: the schema must keep the widened column.
         const string longType = "urn:ietf:params:oauth:token-type:refresh_token+characterization";
         longType.Length.Should().BeGreaterThan(50);
         var token = await tokens.CreateAsync(new OpenIddictTokenDescriptor
@@ -78,33 +75,5 @@ public class OpenIddictStoreParityTests
         (await tokens.TryRevokeAsync(token)).Should().BeTrue();
         var revoked = await tokens.FindByIdAsync(tokenId!);
         (await tokens.HasStatusAsync(revoked!, OpenIddictConstants.Statuses.Revoked)).Should().BeTrue();
-    }
-
-    [Fact]
-    public async Task Legacy_Baseline_Rows_Should_Remain_Readable_Updatable_And_Revocable()
-    {
-        await using var sp = Services();
-        await using var scope = sp.CreateAsyncScope();
-        var apps = scope.ServiceProvider.GetRequiredService<IOpenIddictApplicationManager>();
-        var tokens = scope.ServiceProvider.GetRequiredService<IOpenIddictTokenManager>();
-        var db = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
-
-        var legacy = await apps.FindByClientIdAsync(LegacyClientId);
-        legacy.Should().NotBeNull("the clone must contain the client seeded by the OpenIddict 5.8 baseline");
-        (await apps.GetPermissionsAsync(legacy!)).Should().Contain(OpenIddictConstants.Permissions.Endpoints.Token);
-
-        var legacyTokens = await db.Set<OpenIddictEntityFrameworkCoreToken>().AsNoTracking()
-            .Where(t => t.Subject == "thm2-legacy-subject").OrderBy(t => t.Type).ToListAsync();
-        legacyTokens.Select(t => t.Type).Should().BeEquivalentTo(["access_token", "refresh_token"],
-            "legacy short type strings are kept as-is, not rewritten");
-        legacyTokens.Should().OnlyContain(t => t.Status == OpenIddictConstants.Statuses.Valid);
-
-        var refresh = await tokens.FindByIdAsync(legacyTokens.Single(t => t.Type == "refresh_token").Id!);
-        (await tokens.TryRevokeAsync(refresh!)).Should().BeTrue();
-        (await tokens.HasStatusAsync((await tokens.FindByIdAsync(legacyTokens.Single(t => t.Type == "refresh_token").Id!))!,
-            OpenIddictConstants.Statuses.Revoked)).Should().BeTrue();
-
-        var revokedCount = await tokens.RevokeBySubjectAsync("thm2-legacy-subject");
-        revokedCount.Should().Be(1, "bulk revocation still works on EF Core 10 and only touches the remaining valid token");
     }
 }

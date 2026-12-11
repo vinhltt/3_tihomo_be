@@ -16,6 +16,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\MoneyManagement.Infrastructure\MoneyManagement.Infrastructure.csproj" />
     <ProjectReference Include="..\..\Tests.Shared\Tests.Shared.csproj" />
   </ItemGroup>
 
