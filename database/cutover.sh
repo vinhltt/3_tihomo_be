@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # One-time switch of a live database from EF Core migrations to Flyway. Safe to run on every deploy.
-# Usage: cutover.sh <db-key>    (same inputs as migrate.sh: <KEY>_DB_CONNECTION_STRING, TIHOMO_DB_NETWORK)
+# Usage: cutover.sh <db-key>    (same inputs as migrate.sh: <KEY>_DB_CONNECTION_STRING, TIHOMO_DB_NETWORK;
+#                               unset ones are read from <be-root>/.env, see lib/dotenv.sh)
 #   flyway_schema_history exists          -> "already cut over", exit 0
 #   public schema has no table            -> "empty schema, migrate will apply V1", exit 0
 #   tables but no flyway_schema_history   -> precheck, expected DB from V1, drift check, seed check
@@ -12,6 +13,8 @@ HERE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
 source "$HERE/lib/flyway.sh"
 # shellcheck source=lib/psql.sh
 source "$HERE/lib/psql.sh"
+# shellcheck source=lib/dotenv.sh
+source "$HERE/lib/dotenv.sh"
 
 db=${1:-}
 if ! var=$(db_conn_var "$db"); then echo "usage: cutover.sh <identity|corefinance|moneymanagement|planninginvestment>" >&2; exit 2; fi
@@ -24,6 +27,7 @@ case $db in
   planninginvestment) last_ef=20261106100000_AddDebtLifecycleAndPaymentHistory ;;
 esac
 
+load_db_env "$db"
 NET=${TIHOMO_DB_NETWORK:-host}
 # Extensions the live DB may have that V1 does not (space-separated names). uuid-ossp comes from the DB
 # provisioning script. Adding a name here is a schema change: review it like one.

@@ -16,7 +16,8 @@ database/
 ├── lib/
 │   ├── npgsql-connection.sh      # parse_npgsql: Npgsql connection string -> PG_* (never prints values)
 │   ├── flyway.sh                 # run_flyway: the only place that runs the Flyway image
-│   └── psql.sh                   # write_pg_env, run_psql: pinned psql client image
+│   ├── psql.sh                   # write_pg_env, run_psql: pinned psql client image
+│   └── dotenv.sh                 # load_db_env: fill unset variables from the be .env (dev machines)
 ├── tools/
 │   ├── schema-listing.sql        # canonical catalog listing, one line per object
 │   ├── schema-diff.sh            # compare two databases by listing
@@ -24,7 +25,8 @@ database/
 ├── tests/
 │   ├── npgsql-connection.test.sh # bash tests for parse_npgsql
 │   ├── cutover.test.sh           # cutover scenarios against a throwaway PostgreSQL
-│   └── pipeline-migrate.test.sh  # pipeline-migrate.sh with fake cutover/migrate (no Docker)
+│   ├── pipeline-migrate.test.sh  # pipeline-migrate.sh with fake cutover/migrate (no Docker)
+│   └── dotenv.test.sh            # load_db_env and the be .env fallback (no Docker)
 ├── identity/V1__baseline.sql     # schema + seed rows (roles, o_auth_clients)
 ├── corefinance/V1__baseline.sql
 ├── moneymanagement/V1__baseline.sql
@@ -40,6 +42,15 @@ database/
 
 ## Running
 
+On a dev machine, put the variables in `.env` at the root of the be repository (`cp .env.example .env`, the file
+`docker-compose.infrastructure.yml` also reads; gitignored) and run without `export`:
+
+```bash
+bash database/migrate.sh info corefinance
+```
+
+Or export them; a variable set in the environment always wins over `.env`:
+
 ```bash
 export COREFINANCE_DB_CONNECTION_STRING='Host=db.internal;Port=5432;Database=corefinance;Username=corefinance_user;Password=…'
 export TIHOMO_DB_NETWORK=host            # docker network for the Flyway/psql containers (default: host)
@@ -50,6 +61,9 @@ bash database/migrate.sh migrate corefinance identity
 
 - Only `migrate`, `info` and `validate` are allowed; anything else exits 2 (`command not allowed`).
   An unknown db-key exits 2. A missing connection-string variable exits 1 and names the variable.
+- `.env` is read as data, never sourced (`lib/dotenv.sh`): only `<KEY>_DB_CONNECTION_STRING` of the requested
+  db-keys and `TIHOMO_DB_NETWORK`, and only when unset or empty; the last line wins and one outer single quote is
+  removed. `cutover.sh` does the same. On the server `pipeline-migrate.sh` exports every variable, so this file is not used.
 - DBs run one after another; the first failure stops the run with Flyway's exit code (1).
 - Running `migrate` again with no new script changes nothing (`Schema "public" is up to date`).
   Two concurrent runs on one database are serialized by Flyway's PostgreSQL advisory lock
