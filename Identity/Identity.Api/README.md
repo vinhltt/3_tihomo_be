@@ -27,9 +27,8 @@ Identity.Api/
 │   ├── UserLogin.cs    # Social login mapping  
 │   ├── ApiKey.cs       # API key entity
 │   └── DTOs.cs         # Request/Response models
-├── Configuration/      # Configuration and setup
-│   └── ApiKeyAuthenticationMiddleware.cs # API key middleware
-└── Migrations/         # EF Core migrations
+└── Configuration/      # Configuration and setup
+    └── ApiKeyAuthenticationMiddleware.cs # API key middleware
 ```
 
 ## API Endpoints
@@ -85,10 +84,11 @@ Identity.Api/
    # Update connection string trong appsettings.json
    ```
 
-2. **Chạy migrations**:
+2. **Dựng schema bằng Flyway** (chạy từ repo root TiHoMo, không phải repo be):
    ```bash
-   dotnet ef database update
+   bash dev/postgres/migrate-dev.sh
    ```
+   Với DB riêng: `database/migrate.sh migrate identity` với `IDENTITY_DB_CONNECTION_STRING`, xem [database/README.md](../../database/README.md).
 
 3. **Cấu hình Social Login**:
    - Google: Tạo OAuth 2.0 client trong Google Cloud Console
