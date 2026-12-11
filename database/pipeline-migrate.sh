@@ -3,11 +3,13 @@
 # Usage (from any cwd; the script lives in <deploy-dir>/src/be/database/):
 #   pipeline-migrate.sh start <environment> <run-id> <db-key>...  start a detached run, return at once
 #   pipeline-migrate.sh wait  <environment> <run-id>              print the run log until it ends; exit with its code
+#                                                                 (exit 1, step=died, when the run died without one)
 #   pipeline-migrate.sh run   <environment> <run-id> <db-key>...  the detached body (started by "start")
 # Inputs: <deploy-dir>/.env with COMPOSE_PROJECT_NAME and <KEY>_DB_CONNECTION_STRING='...' (one pair of single quotes).
 # State:  <DEPLOY_PATH>/.migrate/<environment>/ shared by every branch deploying to that environment, where
 #         <deploy-dir> = <DEPLOY_PATH>/deploy_<DEPLOY_BRANCH> (DEPLOY_BRANCH from .env; it may contain "/"):
-#         lock, <run-id>.log, <run-id>.status (exit code), <run-id>.result (db= step= version=, on failure only).
+#         lock, <run-id>.log, <run-id>.status (exit code), <run-id>.result (db= step= version=, on failure only),
+#         <run-id>.pid (pid of the detached run).
 # A run waits for the previous run of the same environment (flock), then: pass 1 cutover.sh for every DB,
 # pass 2 migrate.sh validate + info for every DB, pass 3 migrate.sh migrate per DB, then info.
 # Never prints connection strings; no set -x.
@@ -37,6 +39,7 @@ STATE="${DEPLOY_DIR%/deploy_"$branch"}/.migrate/$env_name"
 LOG="$STATE/$run_id.log"
 STATUS="$STATE/$run_id.status"
 RESULT="$STATE/$run_id.result"
+PIDFILE="$STATE/$run_id.pid"
 
 check_dbs() {
   [[ $# -ge 1 ]] || usage
@@ -50,6 +53,17 @@ check_dbs() {
 
 # write_file <path> <content>: atomic, so "wait" never reads a half-written status
 write_file() { printf '%s\n' "$2" >"$1.tmp" && mv -f "$1.tmp" "$1"; }
+
+# run_alive: false only when the run recorded in <run-id>.pid is gone (or its pid now belongs to another process).
+# A run started before pid files existed has none and counts as alive, as before.
+run_alive() {
+  local pid args
+  [[ -f $PIDFILE ]] || return 0
+  pid=$(<"$PIDFILE")
+  [[ $pid =~ ^[0-9]+$ ]] && kill -0 "$pid" 2>/dev/null || return 1
+  args=$(tr '\0' ' ' <"/proc/$pid/cmdline" 2>/dev/null) || return 1
+  [[ $args == *" run $env_name $run_id "* ]]
+}
 
 # value of KEY in .env, without one outer pair of single quotes; empty when absent
 env_value() {
@@ -141,9 +155,10 @@ case $cmd in
     if [[ -e $LOG ]]; then echo "[migrate] run $run_id already started"; exit 0; fi
     # keep the newest logs; a run still in progress has no status yet and is never removed
     ls -1t "$STATE"/*.status 2>/dev/null | tail -n +$((KEEP_LOGS + 1)) | while read -r old; do
-      rm -f "${old%.status}".{log,status,result}
+      rm -f "${old%.status}".{log,status,result,pid}
     done
     setsid nohup bash "$SELF" run "$env_name" "$run_id" "$@" >"$LOG" 2>&1 </dev/null &
+    (umask 077 && write_file "$PIDFILE" "$!")
     echo "[migrate] started run $run_id ($env_name): $*"
     ;;
   run)
@@ -154,7 +169,18 @@ case $cmd in
     [[ -f $LOG ]] || { echo "[migrate] unknown run $run_id" >&2; exit 1; }
     tail -n +1 -F "$LOG" 2>/dev/null &
     tail_pid=$!
-    while [[ ! -f $STATUS ]]; do sleep 2; done
+    while [[ ! -f $STATUS ]]; do
+      if ! run_alive; then
+        # the run writes its status before it exits, so a status missing after it is gone will never come
+        if [[ ! -f $STATUS ]]; then
+          echo "[migrate] run $run_id is no longer running and left no exit status (killed?)"
+          [[ -f $RESULT ]] || write_file "$RESULT" "db=- step=died version=unknown"
+          write_file "$STATUS" 1
+        fi
+        break
+      fi
+      sleep 2
+    done
     sleep 1
     kill "$tail_pid" 2>/dev/null
     wait "$tail_pid" 2>/dev/null

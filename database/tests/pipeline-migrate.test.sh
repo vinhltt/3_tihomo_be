@@ -110,5 +110,22 @@ sed -i 's|^DEPLOY_BRANCH=.*|DEPLOY_BRANCH="other"|' "$B/.env"
 bash "$B/src/be/database/pipeline-migrate.sh" start test r8 identity >/dev/null 2>&1; rc=$?
 check "deploy dir not matching DEPLOY_BRANCH is refused" "[[ $rc -eq 1 ]]"
 
+# 9. the detached run is killed (-9) before its EXIT trap runs: wait must not hang
+FAKE_SLEEP=30 bash "$PM" start test r9 identity >/dev/null
+sleep 1
+pid9=$(cat "$STATE/r9.pid" 2>/dev/null)
+check "9 start records the pid of the detached run" "[[ -n \"$pid9\" ]] && tr '\\0' ' ' </proc/$pid9/cmdline | grep -q ' run test r9 '"
+[[ -n $pid9 ]] && kill -9 "$pid9"
+t0=$SECONDS
+out=$(timeout 30 bash "$PM" wait test r9); rc=$?
+check "9 wait exits 1 within 10 s" "[[ $rc -eq 1 ]] && (( SECONDS - t0 < 10 ))"
+check "9 status 1 and result step=died" "[[ \$(cat \"$STATE/r9.status\" 2>/dev/null) == 1 ]] && grep -qx 'db=- step=died version=unknown' \"$STATE/r9.result\""
+check "9 wait prints the died result" "grep -q 'MIGRATE_RESULT db=- step=died' <<<\"\$out\""
+
+# 9b. starting the same run again keeps its pid file
+before=$(cat "$STATE/r9.pid" 2>/dev/null)
+bash "$PM" start test r9 identity >/dev/null
+check "9b repeated start keeps the pid file" "[[ -n \"$before\" && \$(cat \"$STATE/r9.pid\") == \"$before\" ]]"
+
 echo "pass=$PASS fail=$FAIL"
 [[ $FAIL -eq 0 ]]
