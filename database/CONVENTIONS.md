@@ -93,7 +93,7 @@ Record every manual step (run id or issue link, what was dropped, the `repair` o
 - [ ] New NOT NULL columns have a DEFAULT or a backfill; new unique indexes/CHECKs were checked against live data
 - [ ] No CREATE INDEX CONCURRENTLY (or a break-glass plan is attached)
 - [ ] Core-finance binding rules kept (xmin, ux_expected_template_day, ux_expected_actual_transaction, generated periods)
-- [ ] bash database/migrate.sh validate <db> and a local migrate (bash dev/postgres/migrate-dev.sh) pass
+- [ ] bash database/migrate.sh validate <db> and a local migrate (bash database/migrate.sh migrate <db> against the dev compose) pass
 ```
 
 The `develop` → `master` PR is the review gate for production: before approving the production deploy, read

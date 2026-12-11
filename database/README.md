@@ -3,7 +3,8 @@
 Versioned SQL scripts in this folder are the only source of the PostgreSQL schema for the four backend
 databases. They are applied by Flyway OSS, never by the APIs. EF Core stays the runtime ORM only.
 No .NET project references this folder. Before writing a script, read [CONVENTIONS.md](CONVENTIONS.md).
-Local dev databases: `bash dev/postgres/migrate-dev.sh` from the root repository.
+Local dev databases: `cp .env.example .env`, `docker compose -f docker-compose.infrastructure.yml up -d`, then
+`bash database/migrate.sh migrate identity corefinance moneymanagement planninginvestment`, all from the root of the be repository.
 
 ## Layout
 
@@ -142,7 +143,7 @@ by `cutover.sh` after a drift check. Never enable `baselineOnMigrate`.
    `pg_get_indexdef`/`format_type` run server-side.
 3. **Drift:** `tools/schema-diff.sh` expected vs live; any `MISSING in live` / `EXTRA in live` line stops the cutover.
    The one exception is `EXTRA in live: extension <name>` where `<name>` is in `TOLERATED_LIVE_EXTENSIONS` at the top
-   of `cutover.sh` (today only `uuid-ossp`, created by `dev/postgres/init-unified-db.sql` in `identity`): provisioning,
+   of `cutover.sh` (today only `uuid-ossp`, created by `postgres/init-unified-db.sql` in `identity`): provisioning,
    not app schema. Any other extra extension stops the cutover too. To get past it, drop the extension on live, or add
    its name to `TOLERATED_LIVE_EXTENSIONS` in a PR reviewed like any schema change.
 4. **Seed (identity only):** `tools/seed-listing.sql` checks that every seed role (id, name) and OAuth client

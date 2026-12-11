@@ -84,11 +84,13 @@ Identity.Api/
    # Update connection string trong appsettings.json
    ```
 
-2. **Dựng schema bằng Flyway** (chạy từ repo root TiHoMo, không phải repo be):
+2. **Dựng PostgreSQL dev và schema bằng Flyway** (chạy từ gốc repo be):
    ```bash
-   bash dev/postgres/migrate-dev.sh
+   cp .env.example .env
+   docker compose -f docker-compose.infrastructure.yml up -d
+   bash database/migrate.sh migrate identity
    ```
-   Với DB riêng: `database/migrate.sh migrate identity` với `IDENTITY_DB_CONNECTION_STRING`, xem [database/README.md](../../database/README.md).
+   Với DB riêng: đặt `IDENTITY_DB_CONNECTION_STRING`, xem [database/README.md](../../database/README.md).
 
 3. **Cấu hình Social Login**:
    - Google: Tạo OAuth 2.0 client trong Google Cloud Console

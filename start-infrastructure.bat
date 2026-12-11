@@ -1,6 +1,6 @@
 @echo off
 REM TiHoMo Infrastructure Startup Script for Windows
-REM Starts all infrastructure services cho message queue testing
+REM Starts the local dev infrastructure (PostgreSQL, pgAdmin, RabbitMQ, observability). Needs .env (copy .env.example to .env)
 
 echo 🚀 Starting TiHoMo Infrastructure Services...
 
@@ -15,6 +15,12 @@ if %errorlevel% neq 0 (
 REM Navigate to current directory
 cd /d "%~dp0"
 
+if not exist .env (
+    echo ❌ Missing .env. Run: copy .env.example .env
+    pause
+    exit /b 1
+)
+
 echo 📦 Pulling latest Docker images...
 docker compose -f docker-compose.infrastructure.yml pull
 
@@ -26,7 +32,7 @@ echo ⏳ Waiting for services to be ready...
 REM Wait for PostgreSQL
 echo 🐘 Waiting for PostgreSQL...
 :wait_postgres
-docker exec tihomo-postgres pg_isready -U tihomo -d TiHoMo_Dev >nul 2>&1
+docker compose -f docker-compose.infrastructure.yml exec -T postgres pg_isready -h 127.0.0.1 -U postgres >nul 2>&1
 if %errorlevel% neq 0 (
     echo   - PostgreSQL is starting up...
     timeout /t 2 >nul
@@ -89,14 +95,12 @@ echo   📝 Loki:                http://localhost:3100
 echo.
 echo 💾 Database Connection:
 echo   🐘 PostgreSQL:          localhost:5432
-echo      CoreFinance DB:      TiHoMo_CoreFinance_Dev
-echo      ExcelApi DB:         TiHoMo_ExcelApi_Dev
-echo      Username:            tihomo
-echo      Password:            tihomo123
+echo      Databases:           identity, corefinance, db_money, db_planning, db_reporting
+echo      Users/passwords:     see .env
+echo   🛠️ pgAdmin:             http://127.0.0.1:5050 (admin@tihomo.com, PGADMIN_PASSWORD in .env)
 echo.
 echo 🔧 Next Steps:
-echo   1. Start ExcelApi service: cd ExcelApi ^&^& dotnet run
-echo   2. Start CoreFinance service: cd CoreFinance ^&^& dotnet run
-echo   3. Test message queue flow by uploading Excel file
+echo   1. Apply the schema (Git Bash or WSL): bash database/migrate.sh migrate identity corefinance moneymanagement planninginvestment
+echo   2. Start a service, for example: cd CoreFinance ^&^& dotnet run
 echo.
 pause

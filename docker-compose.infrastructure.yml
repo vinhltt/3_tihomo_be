@@ -1,9 +1,19 @@
-version: '3.8'
+# TiHoMo local dev infrastructure: PostgreSQL 17.6, pgAdmin, RabbitMQ, Loki, Grafana, Prometheus.
+# DEV ONLY. Deployed environments never use this file: they receive DB connection strings from
+# their GitHub Environment secrets, and the deploy workflow does not reference it.
+#
+# Run from the root of this repository (the .env next to this file feeds both compose and database/migrate.sh):
+#   cp .env.example .env      # placeholder passwords, change them if the machine is reachable from a network
+#   docker compose -f docker-compose.infrastructure.yml up -d
+#   bash database/migrate.sh migrate identity corefinance moneymanagement planninginvestment
+#   docker compose -f docker-compose.infrastructure.yml down     # add -v to drop the data volumes
+# PostgreSQL publishes host port 5432: stop any other PostgreSQL on that port first.
 
-# TiHoMo Infrastructure Services for Message Queue Testing
-# Includes: RabbitMQ, PostgreSQL, Grafana, Loki, Prometheus
+# Fixed project name: the default (folder name) would pick up unrelated volumes of the same folder name.
+name: tihomo-be-dev
+
 services:
-  # RabbitMQ Message Broker
+  # RabbitMQ Message Broker (MessageQueueTester)
   rabbitmq:
     image: rabbitmq:3.12-management
     container_name: tihomo-rabbitmq
@@ -25,27 +35,52 @@ services:
     networks:
       - tihomo-network
 
-  # PostgreSQL Database
+  # Single PostgreSQL instance for all services (creates 5 databases and 5 users on first start)
   postgres:
-    image: postgres:15
-    container_name: tihomo-postgres
-    ports:
-      - "5432:5432"
+    image: postgres:17.6
+    restart: unless-stopped
     environment:
-      POSTGRES_DB: TiHoMo_Dev
-      POSTGRES_USER: tihomo
-      POSTGRES_PASSWORD: tihomo123
-      POSTGRES_INITDB_ARGS: "--encoding=UTF8 --locale=C"
+      POSTGRES_USER: ${POSTGRES_SUPER_USER:-postgres}
+      POSTGRES_PASSWORD: ${POSTGRES_SUPER_PASSWORD:?set POSTGRES_SUPER_PASSWORD in .env (cp .env.example .env)}
+      POSTGRES_DB: postgres
+      # Read by the init wrapper to fill the password placeholders of init-unified-db.sql
+      IDENTITY_DB_PASSWORD: ${IDENTITY_DB_PASSWORD:?set IDENTITY_DB_PASSWORD in .env}
+      COREFINANCE_DB_PASSWORD: ${COREFINANCE_DB_PASSWORD:?set COREFINANCE_DB_PASSWORD in .env}
+      MONEYMANAGEMENT_DB_PASSWORD: ${MONEYMANAGEMENT_DB_PASSWORD:?set MONEYMANAGEMENT_DB_PASSWORD in .env}
+      PLANNINGINVESTMENT_DB_PASSWORD: ${PLANNINGINVESTMENT_DB_PASSWORD:?set PLANNINGINVESTMENT_DB_PASSWORD in .env}
+      REPORTING_DB_PASSWORD: ${REPORTING_DB_PASSWORD:?set REPORTING_DB_PASSWORD in .env}
     volumes:
       - postgres_data:/var/lib/postgresql/data
-      - ./postgres/init-scripts:/docker-entrypoint-initdb.d
-    healthcheck:
-      test: ["CMD-SHELL", "pg_isready -U tihomo -d TiHoMo_Dev"]
-      interval: 30s
-      timeout: 10s
-      retries: 3
+      - ./postgres/init-unified-db.sql:/docker-entrypoint-initdb.d/init.sql.template
+      - ./postgres/init-unified-db.sh:/docker-entrypoint-initdb.d/01-init-wrapper.sh
     networks:
       - tihomo-network
+    ports:
+      - "5432:5432"
+    healthcheck:
+      # TCP probe: the temporary server of the first-start init only listens on the unix socket
+      test: ["CMD-SHELL", "pg_isready -h 127.0.0.1 -U ${POSTGRES_SUPER_USER:-postgres}"]
+      interval: 5s
+      timeout: 10s
+      retries: 20
+
+  # pgAdmin for local database management (http://127.0.0.1:5050)
+  pgadmin:
+    image: dpage/pgadmin4:latest
+    restart: unless-stopped
+    environment:
+      PGADMIN_DEFAULT_EMAIL: admin@tihomo.com
+      PGADMIN_DEFAULT_PASSWORD: ${PGADMIN_PASSWORD:?set PGADMIN_PASSWORD in .env}
+      PGADMIN_CONFIG_SERVER_MODE: 'False'
+    volumes:
+      - pgadmin_data:/var/lib/pgadmin
+      - ./postgres/pgadmin-servers.json:/pgadmin4/servers.json
+    ports:
+      - "127.0.0.1:${PGADMIN_PORT:-5050}:80"
+    networks:
+      - tihomo-network
+    depends_on:
+      - postgres
 
   # Loki Log Aggregation
   loki:
@@ -119,6 +154,8 @@ volumes:
   rabbitmq_data:
     driver: local
   postgres_data:
+    driver: local
+  pgadmin_data:
     driver: local
   loki_data:
     driver: local
