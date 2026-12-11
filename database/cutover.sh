@@ -25,6 +25,9 @@ case $db in
 esac
 
 NET=${TIHOMO_DB_NETWORK:-host}
+# Extensions the live DB may have that V1 does not (space-separated names). uuid-ossp comes from the DB
+# provisioning script. Adding a name here is a schema change: review it like one.
+readonly TOLERATED_LIVE_EXTENSIONS="uuid-ossp"
 log() { echo "[cutover:$db] $*"; }
 fail() { log "$2"; log "CUTOVER FAILED at step $1"; exit 1; }
 
@@ -40,7 +43,8 @@ trap 'exit 143' TERM
 trap 'exit 129' HUP
 
 # Remove temp containers left by an earlier run that was killed before its trap ran.
-docker ps -aq --filter "name=^thm25-cutover-$db-" | xargs -r docker rm -f >/dev/null 2>&1
+# A loop, so each removal goes through the current docker command (pipeline-migrate.sh wraps it in sudo -n).
+for id in $(docker ps -aq --filter "name=^thm25-cutover-$db-"); do docker rm -f "$id" >/dev/null 2>&1; done
 
 if [[ -z ${!var:-} ]]; then echo "missing environment variable: $var" >&2; exit 1; fi
 parse_npgsql "${!var}" || { echo "invalid $var" >&2; exit 1; }
@@ -98,12 +102,16 @@ log "step 2 ok: expected database built from V1 on $image"
 PG_HOST=$exp_host PG_PORT=$exp_port PG_DB=expected PG_USER=postgres PG_PASS=$tmp_pass write_pg_env "$work/expected.pgenv"
 
 # --- step 3: drift ---------------------------------------------------------------------------------
-# An extension only the live DB has (e.g. uuid-ossp from the DB provisioning script) is not app schema: tolerated.
+# The only tolerated drift is an extension in TOLERATED_LIVE_EXTENSIONS that only the live DB has. awk reads the
+# whole diff before deciding, so the result does not depend on its length.
 bash "$HERE/tools/schema-diff.sh" "$work/expected.pgenv" "$live_env" >"$work/diff.out"
 rc=$?
 sed "s/^/[cutover:$db] /" "$work/diff.out"
-if ((rc == 1)) && ! grep -E '^(MISSING|EXTRA) in live: ' "$work/diff.out" | grep -qv '^EXTRA in live: extension '; then
-  log "only extra extensions in live; tolerated"
+if ((rc == 1)) && awk -v allow="$TOLERATED_LIVE_EXTENSIONS" '
+  BEGIN { n = split(allow, names, " "); for (i = 1; i <= n; i++) ok["EXTRA in live: extension " names[i]] = 1 }
+  /^(MISSING|EXTRA) in live: / { if ($0 in ok) seen = 1; else other = 1 }
+  END { exit !(seen && !other) }' "$work/diff.out"; then
+  log "only allowlisted extensions extra in live; tolerated"
   rc=0
 fi
 case $rc in

@@ -126,9 +126,11 @@ by `cutover.sh` after a drift check. Never enable `baselineOnMigrate`.
 2. **Expected database:** a temporary `postgres:<live major>-alpine` container (`thm25-cutover-<db>-<random>`,
    random password, image pulled only when missing) gets V1 through Flyway. Same major as live, because
    `pg_get_indexdef`/`format_type` run server-side.
-3. **Drift:** `tools/schema-diff.sh` expected vs live; any `MISSING in live` / `EXTRA in live` line stops the cutover,
-   except `EXTRA in live: extension <name>`: an extension only the live database has (for example `uuid-ossp`, created by
-   `dev/postgres/init-unified-db.sql` in `identity`) is provisioning, not app schema, and is tolerated.
+3. **Drift:** `tools/schema-diff.sh` expected vs live; any `MISSING in live` / `EXTRA in live` line stops the cutover.
+   The one exception is `EXTRA in live: extension <name>` where `<name>` is in `TOLERATED_LIVE_EXTENSIONS` at the top
+   of `cutover.sh` (today only `uuid-ossp`, created by `dev/postgres/init-unified-db.sql` in `identity`): provisioning,
+   not app schema. Any other extra extension stops the cutover too. To get past it, drop the extension on live, or add
+   its name to `TOLERATED_LIVE_EXTENSIONS` in a PR reviewed like any schema change.
 4. **Seed (identity only):** `tools/seed-listing.sql` checks that every seed role (id, name) and OAuth client
    (id, client_id) exists on live. Configuration columns and extra rows on live are not compared.
 5. **Baseline:** `flyway baseline -baselineVersion=1 -baselineDescription=cutover-from-efcore` writes one history row;

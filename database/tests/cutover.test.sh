@@ -129,6 +129,20 @@ psql_admin -d c5c -c 'CREATE EXTENSION "uuid-ossp"' -c 'ALTER TABLE public.accou
 run_cutover corefinance c5c
 check "5c still fails at step 3" eval '((RC == 1)) && out_has "CUTOVER FAILED at step 3" && ! has_history c5c'
 
+echo "# 5d drift listing larger than a pipe buffer"
+ef_fixture corefinance c5d
+psql_admin -d c5d -c 'CREATE EXTENSION "uuid-ossp"' -c 'DROP INDEX public.ux_expected_template_day' \
+  -c 'DO $$ BEGIN FOR i IN 1..3000 LOOP EXECUTE format($f$CREATE TABLE public.pad_%s (padding_column_with_a_long_name text)$f$, i); END LOOP; END $$' >/dev/null
+run_cutover corefinance c5d
+check "5d diff exceeds 64 KB" eval '(( $(grep -E "^\[cutover:corefinance\] (MISSING|EXTRA) in live:" "$OUT" | wc -c) > 65536 ))'
+check "5d fails at step 3, nothing written" eval '((RC == 1)) && out_has "CUTOVER FAILED at step 3" && ! out_has "tolerated" && ! has_history c5d'
+
+echo "# 5e extra extension outside the allowlist"
+ef_fixture identity c5e
+psql_admin -d c5e -c 'CREATE EXTENSION pgcrypto' >/dev/null
+run_cutover identity c5e
+check "5e fails at step 3, nothing written" eval '((RC == 1)) && out_has "EXTRA in live: extension pgcrypto" && out_has "CUTOVER FAILED at step 3" && ! has_history c5e'
+
 echo "# 6 seed row missing"
 ef_fixture identity c6
 psql_admin -d c6 -c "DELETE FROM public.roles WHERE id = '22222222-2222-2222-2222-222222222222'" >/dev/null
