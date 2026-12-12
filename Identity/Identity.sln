@@ -17,6 +17,8 @@ Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Identity.Api", "Identity.Ap
 EndProject
 Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Identity.Api.Tests", "Identity.Api.Tests\Identity.Api.Tests.csproj", "{51AEAF56-52A7-4CD8-A2F7-0145C603B816}"
 EndProject
+Project("{FAE04EC0-301F-11D3-BF4B-00C04F79EFBC}") = "Identity.Migrations", "Identity.Migrations\Identity.Migrations.csproj", "{B7E5FFAA-44C6-4149-B927-401A767808CD}"
+EndProject
 Global
 	GlobalSection(SolutionConfigurationPlatforms) = preSolution
 		Debug|Any CPU = Debug|Any CPU
@@ -111,6 +113,18 @@ Global
 		{51AEAF56-52A7-4CD8-A2F7-0145C603B816}.Release|x64.Build.0 = Release|Any CPU
 		{51AEAF56-52A7-4CD8-A2F7-0145C603B816}.Release|x86.ActiveCfg = Release|Any CPU
 		{51AEAF56-52A7-4CD8-A2F7-0145C603B816}.Release|x86.Build.0 = Release|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Debug|Any CPU.ActiveCfg = Debug|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Debug|Any CPU.Build.0 = Debug|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Debug|x64.ActiveCfg = Debug|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Debug|x64.Build.0 = Debug|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Debug|x86.ActiveCfg = Debug|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Debug|x86.Build.0 = Debug|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Release|Any CPU.ActiveCfg = Release|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Release|Any CPU.Build.0 = Release|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Release|x64.ActiveCfg = Release|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Release|x64.Build.0 = Release|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Release|x86.ActiveCfg = Release|Any CPU
+		{B7E5FFAA-44C6-4149-B927-401A767808CD}.Release|x86.Build.0 = Release|Any CPU
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE
