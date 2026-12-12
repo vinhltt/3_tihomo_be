@@ -12,8 +12,9 @@ namespace Identity.Application.Tests.Integration;
 ///     Characterization: store application/token của OpenIddict trên DB Identity PostgreSQL thật (VI)
 /// </summary>
 /// <remarks>
-///     Requires TIHOMO_TEST_IDENTITY_DB (Identity schema applied from database/identity/V*.sql). Rows are created, read
-///     back and revoked through the current managers; nothing here is a forwarding/mock test.
+///     Requires TIHOMO_TEST_IDENTITY_DB (Identity schema built by dotnet ef database update of Identity.Migrations; no
+///     legacy data is rebuilt). Rows are created, read back and revoked through the current managers; nothing here is a
+///     forwarding/mock test.
 /// </remarks>
 [Trait("Category", "Characterization")]
 public class OpenIddictStoreParityTests

@@ -62,6 +62,7 @@
     <ProjectReference Include="..\CoreFinance.Application\CoreFinance.Application.csproj" />
     <ProjectReference Include="..\CoreFinance.Domain\CoreFinance.Domain.csproj" />
     <ProjectReference Include="..\CoreFinance.Infrastructure\CoreFinance.Infrastructure.csproj" />
+    <ProjectReference Include="..\CoreFinance.Migrations\CoreFinance.Migrations.csproj" />
     <ProjectReference Include="..\..\Tests.Shared\Tests.Shared.csproj" />
   </ItemGroup>
 
