@@ -84,11 +84,12 @@ Identity.Api/
    # Update connection string trong appsettings.json
    ```
 
-2. **Dựng PostgreSQL dev và schema bằng Flyway** (chạy từ gốc repo be):
+2. **Dựng PostgreSQL dev và schema bằng migration EF Core** (chạy từ gốc repo be; API không tự migrate khi khởi động):
    ```bash
    cp .env.example .env
    docker compose -f docker-compose.infrastructure.yml up -d
-   bash database/migrate.sh migrate identity
+   dotnet tool restore                      # một lần: dotnet-ef đã ghim
+   bash database/migrate.sh update identity
    ```
    Với DB riêng: đặt `IDENTITY_DB_CONNECTION_STRING`, xem [database/README.md](../../database/README.md).
 
