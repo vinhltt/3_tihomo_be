@@ -48,7 +48,7 @@ expect_ok "case-insensitive keys and whitespace" \
 expect_fail "Pooling rejected" 'Host=h;Database=d;Username=u;Password=p;Pooling=true' 'Pooling'
 expect_fail "unquoted password with ;x=y does not leak x" 'Host=h;Database=d;Username=u;Password=abcQ;xKeyZ=yValZ' 'segment #5' 'abcQ' 'xKeyZ' 'yValZ'
 expect_fail "newline in Host" $'Host=h\nevil;Database=d;Username=u;Password=p' 'control character'
-expect_fail "newline in Username" $'Host=h;Database=d;Username=u\nFLYWAY_X=1;Password=p' 'control character' 'FLYWAY_X'
+expect_fail "newline in Username" $'Host=h;Database=d;Username=u\nPGEVIL_X=1;Password=p' 'control character' 'PGEVIL_X'
 expect_fail "carriage return in Password" $'Host=h;Database=d;Username=u;Password=p\rq' 'control character'
 expect_fail "Host with /" 'Host=h/x;Database=d;Username=u;Password=p' 'Host'
 expect_fail "Host with ?" 'Host=h?x;Database=d;Username=u;Password=p' 'Host'

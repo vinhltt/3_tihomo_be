@@ -19,6 +19,18 @@ ef_service() {
   esac
 }
 
+# db_conn_var <db-key>: prints the connection-string variable name read by the project's DesignTimeDbContextFactory,
+# or fails for an unknown key.
+db_conn_var() {
+  case $1 in
+    identity) echo IDENTITY_DB_CONNECTION_STRING ;;
+    corefinance) echo COREFINANCE_DB_CONNECTION_STRING ;;
+    moneymanagement) echo MONEYMANAGEMENT_DB_CONNECTION_STRING ;;
+    planninginvestment) echo PLANNINGINVESTMENT_DB_CONNECTION_STRING ;;
+    *) return 1 ;;
+  esac
+}
+
 # ef_context <db-key>: prints the fully qualified DbContext type.
 ef_context() {
   case $1 in

@@ -25,7 +25,7 @@ SCRUB=(-u TIHOMO_DB_NETWORK -u IDENTITY_DB_CONNECTION_STRING -u COREFINANCE_DB_C
 load() {
   env "${SCRUB[@]}" -u EVIL_X "${LOAD_ENV[@]}" bash -c '
     set -euo pipefail
-    source "$1/database/lib/flyway.sh"; source "$1/database/lib/dotenv.sh"
+    source "$1/database/lib/ef.sh"; source "$1/database/lib/dotenv.sh"
     shift
     load_db_env "$@" >"$0" 2>&1
     for v in TIHOMO_DB_NETWORK IDENTITY_DB_CONNECTION_STRING COREFINANCE_DB_CONNECTION_STRING EVIL_X; do
@@ -85,7 +85,7 @@ load identity >/dev/null
 echo "# h: migrate.sh still exits 1 and names the variable (no file, and file without the variable)"
 for setup in nofile novar; do
   if [[ $setup == nofile ]]; then rm -f "$ENVF"; else printf '%s\n' 'TIHOMO_DB_NETWORK=host' 'OTHER=x' >"$ENVF"; fi
-  out=$(env "${SCRUB[@]}" bash "$BE/database/migrate.sh" info identity 2>&1)
+  out=$(env "${SCRUB[@]}" bash "$BE/database/migrate.sh" update identity 2>&1)
   rc=$?
   [[ $rc == 1 && $out == *"missing environment variable: IDENTITY_DB_CONNECTION_STRING"* ]] &&
     ok "h $setup: exit 1, variable named" || ko "h $setup: rc=$rc out=$out"

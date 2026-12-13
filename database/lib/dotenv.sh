@@ -3,7 +3,7 @@
 # <be-root>/.env (the gitignored file next to docker-compose.infrastructure.yml; dev machines only), for each one that
 # is unset or empty. A variable already set in the environment always wins, so deploy and tests are unchanged.
 # The file is read as data (never sourced): last assignment wins, one outer single quote on each side is removed.
-# Only those variables are read; no value is ever printed. Needs db_conn_var (lib/flyway.sh); callers validate db-keys.
+# Only those variables are read; no value is ever printed. Needs db_conn_var (lib/ef.sh); callers validate db-keys.
 # Source this file; it defines functions only.
 
 DOTENV_FILE=$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)/.env

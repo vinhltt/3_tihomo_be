@@ -5,7 +5,7 @@
 # Run from the root of this repository (the .env next to this file feeds both compose and database/migrate.sh):
 #   cp .env.example .env      # placeholder passwords, change them if the machine is reachable from a network
 #   docker compose -f docker-compose.infrastructure.yml up -d
-#   bash database/migrate.sh migrate identity corefinance moneymanagement planninginvestment
+#   bash database/migrate.sh update identity corefinance moneymanagement planninginvestment   # after dotnet tool restore
 #   docker compose -f docker-compose.infrastructure.yml down     # add -v to drop the data volumes
 # PostgreSQL publishes host port 5432: stop any other PostgreSQL on that port first.
 
