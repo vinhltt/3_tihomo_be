@@ -1,8 +1,11 @@
 using System.Text;
 using CoreFinance.Api.Configuration;
 using CoreFinance.Application.Utilities;
+using CoreFinance.Migrations;
 using MassTransit;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
@@ -122,8 +125,8 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
                 fixture._databaseCreated = true;
             }
 
-            await using (var database = fixture.NewDbContext())
-                await database.Database.MigrateAsync();
+            // The schema comes from the CoreFinance.Migrations set, the same migrations the deploy bundle applies.
+            await fixture.MigrateAsync();
 
             // Starting the real host also requires the runner's actual RabbitMQ, without sending any HTTP request.
             _ = fixture.Factory.Services;
@@ -214,6 +217,26 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
         var worker = CreateFactory(true, null);
         _ = worker.Services;
         return Task.FromResult(worker);
+    }
+
+    /// <summary>
+    ///     (EN) Applies the CoreFinance.Migrations set to this fixture's database up to <paramref name="targetMigration" />
+    ///     (all pending migrations when it is null; a lower target runs the Down of every later migration). It uses a
+    ///     dedicated context built by <see cref="DesignTimeDbContextFactory.CreateOptions" />, because the host's
+    ///     DbContext registration carries no migrations assembly.<br />
+    ///     (VI) Áp dụng bộ migration CoreFinance.Migrations lên database của fixture này tới <paramref name="targetMigration" />
+    ///     (mọi migration còn chờ khi null; đích thấp hơn sẽ chạy Down của mọi migration sau nó). Dùng context riêng dựng bởi
+    ///     <see cref="DesignTimeDbContextFactory.CreateOptions" />, vì cấu hình DbContext của host không có migrations assembly.
+    /// </summary>
+    /// <param name="targetMigration">
+    ///     (EN) Target migration id, or null for the latest.<br />
+    ///     (VI) Id migration đích, hoặc null để lấy bản mới nhất.
+    /// </param>
+    public async Task MigrateAsync(string? targetMigration = null)
+    {
+        await using var migrationContext = new CoreFinanceDbContext(
+            DesignTimeDbContextFactory.CreateOptions(ConnectionString), _configuration);
+        await migrationContext.GetService<IMigrator>().MigrateAsync(targetMigration);
     }
 
     private CoreFinanceDbContext NewDbContext() => new(_databaseOptions, _configuration);

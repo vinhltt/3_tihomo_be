@@ -6,6 +6,8 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.Mvc.Testing;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.IdentityModel.JsonWebTokens;
@@ -13,6 +15,7 @@ using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 using PlanningInvestment.Domain.BaseRepositories;
 using PlanningInvestment.Infrastructure;
+using PlanningInvestment.Migrations;
 using Tests.Shared.Helpers;
 
 namespace PlanningInvestment.Application.Tests.Integration;
@@ -63,8 +66,7 @@ internal sealed class PlanningInvestmentApiFixture : IAsyncDisposable
                 fixture._databaseCreated = true;
             }
 
-            await using var context = fixture.NewDbContext(null);
-            await context.Database.MigrateAsync(targetMigration);
+            await fixture.MigrateAsync(targetMigration);
             return fixture;
         }
         catch
@@ -105,6 +107,27 @@ internal sealed class PlanningInvestmentApiFixture : IAsyncDisposable
         });
         if (token != null) http.DefaultRequestHeaders.Authorization = ExternalBackend.Bearer(token);
         return http;
+    }
+
+    /// <summary>
+    ///     (EN) Applies the PlanningInvestment.Migrations set to this fixture's database up to
+    ///     <paramref name="targetMigration" /> (all pending migrations when it is null; a lower target runs the Down of every
+    ///     later migration). It uses a dedicated context built by <see cref="DesignTimeDbContextFactory.CreateOptions" />,
+    ///     because the host's and <see cref="NewDbContext" />'s options carry no migrations assembly.<br />
+    ///     (VI) Áp dụng bộ migration PlanningInvestment.Migrations lên database của fixture này tới
+    ///     <paramref name="targetMigration" /> (mọi migration còn chờ khi null; đích thấp hơn sẽ chạy Down của mọi migration
+    ///     sau nó). Dùng context riêng dựng bởi <see cref="DesignTimeDbContextFactory.CreateOptions" />, vì options của host
+    ///     và của <see cref="NewDbContext" /> không có migrations assembly.
+    /// </summary>
+    /// <param name="targetMigration">
+    ///     (EN) Target migration id, or null for the latest.<br />
+    ///     (VI) Id migration đích, hoặc null để lấy bản mới nhất.
+    /// </param>
+    public async Task MigrateAsync(string? targetMigration = null)
+    {
+        await using var migrationContext = new PlanningInvestmentDbContext(
+            DesignTimeDbContextFactory.CreateOptions(ConnectionString), new ConfigurationBuilder().Build());
+        await migrationContext.GetService<IMigrator>().MigrateAsync(targetMigration);
     }
 
     public PlanningInvestmentDbContext NewDbContext(Guid? owner) => new(

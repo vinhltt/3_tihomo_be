@@ -36,8 +36,6 @@
     <Compile Include="$(MSBuildThisFileDirectory)Enums\FilterType.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Enums\SortDirection.cs" />
     <Compile Include="$(MSBuildThisFileDirectory)Extensions\ModelBuilderExtensions.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)Services\DatabaseMigrationService.cs" />
-    <Compile Include="$(MSBuildThisFileDirectory)Services\MigrationResult.cs" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.EntityFrameworkCore" Version="10.0.12" />

@@ -293,7 +293,7 @@ public class DebtSchemaIntegrationTests
                    ('{closed}', NULL, 'closed', 1, 500, 0, NULL, false, NULL)
             """);
 
-        await using (var context = fixture.NewDbContext(null)) await context.Database.MigrateAsync();
+        await fixture.MigrateAsync();
 
         string Row(Guid id) => $"""
             SELECT concat_ws('|', direction, initial_balance, start_date, status, schedule_version, pending_operation,
@@ -304,11 +304,11 @@ public class DebtSchemaIntegrationTests
         var today = await fixture.ScalarAsync<string>("SELECT ((now() AT TIME ZONE INTERVAL '7 hours')::date)::text");
         (await fixture.ScalarAsync<string>(Row(closed))).Should().Be($"0|0.00|{today}|3|0|0|f|-|-");
 
-        await using (var context = fixture.NewDbContext(null)) await context.Database.MigrateAsync(PreviousMigration);
+        await fixture.MigrateAsync(PreviousMigration);
         (await fixture.ScalarAsync<string>($"SELECT creditor FROM debts WHERE id = '{active}'")).Should().Be("Bank A");
         (await fixture.ScalarAsync<bool>("SELECT to_regclass('debt_payments') IS NULL")).Should().BeTrue();
 
-        await using (var context = fixture.NewDbContext(null)) await context.Database.MigrateAsync();
+        await fixture.MigrateAsync();
         (await fixture.ScalarAsync<string>(Row(active))).Should().Be("0|750.00|2026-10-06|1|0|0|f|Bank A|-");
     }
 

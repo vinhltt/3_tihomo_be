@@ -2,8 +2,6 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
-using Microsoft.EntityFrameworkCore.Infrastructure;
-using Microsoft.EntityFrameworkCore.Migrations;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -746,11 +744,7 @@ public sealed class DebtLinkageSchemaPostgresTests
     }
 
     private static Task MigrateToAsync(Thm3PostgresFixture fixture, string? targetMigration) =>
-        fixture.ReadAsync(async database =>
-        {
-            await database.GetService<IMigrator>().MigrateAsync(targetMigration);
-            return 0;
-        });
+        fixture.MigrateAsync(targetMigration);
 
     private readonly record struct Column(string Name, NpgsqlDbType Type, object? Value);
 

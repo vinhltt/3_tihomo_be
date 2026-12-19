@@ -94,21 +94,25 @@ NON_SUITES=(
   CoreFinance/CoreFinance.Contracts/CoreFinance.Contracts.csproj
   CoreFinance/CoreFinance.Domain/CoreFinance.Domain.csproj
   CoreFinance/CoreFinance.Infrastructure/CoreFinance.Infrastructure.csproj
+  CoreFinance/CoreFinance.Migrations/CoreFinance.Migrations.csproj
   Identity/Identity.Api/Identity.Api.csproj
   Identity/Identity.Application/Identity.Application.csproj
   Identity/Identity.Contracts/Identity.Contracts.csproj
   Identity/Identity.Domain/Identity.Domain.csproj
   Identity/Identity.Infrastructure/Identity.Infrastructure.csproj
+  Identity/Identity.Migrations/Identity.Migrations.csproj
   MoneyManagement/MoneyManagement.Api/MoneyManagement.Api.csproj
   MoneyManagement/MoneyManagement.Application/MoneyManagement.Application.csproj
   MoneyManagement/MoneyManagement.Contracts/MoneyManagement.Contracts.csproj
   MoneyManagement/MoneyManagement.Domain/MoneyManagement.Domain.csproj
   MoneyManagement/MoneyManagement.Infrastructure/MoneyManagement.Infrastructure.csproj
+  MoneyManagement/MoneyManagement.Migrations/MoneyManagement.Migrations.csproj
   PlanningInvestment/PlanningInvestment.Api/PlanningInvestment.Api.csproj
   PlanningInvestment/PlanningInvestment.Application/PlanningInvestment.Application.csproj
   PlanningInvestment/PlanningInvestment.Contracts/PlanningInvestment.Contracts.csproj
   PlanningInvestment/PlanningInvestment.Domain/PlanningInvestment.Domain.csproj
   PlanningInvestment/PlanningInvestment.Infrastructure/PlanningInvestment.Infrastructure.csproj
+  PlanningInvestment/PlanningInvestment.Migrations/PlanningInvestment.Migrations.csproj
   ExcelApi/ExcelApi.csproj
   Ocelot.Gateway/Ocelot.Gateway.csproj
   MessageQueueTester/MessageQueueTester.csproj
