@@ -2,6 +2,7 @@ using Identity.Application.Common.Interfaces;
 using Identity.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 
@@ -399,6 +400,7 @@ public class EnhancedApiKeysController(
     /// <returns>JWT token response</returns>
     [HttpPost("exchange")]
     [AllowAnonymous]
+    [RedactApiKeyBindingErrors]
     [ProducesResponseType(typeof(ApiKeyExchangeResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -461,6 +463,7 @@ public class EnhancedApiKeysController(
     /// <returns>Verification result</returns>
     [HttpPost("verify")]
     [AllowAnonymous]
+    [RedactApiKeyBindingErrors]
     [ProducesResponseType(typeof(VerifyApiKeyResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<VerifyApiKeyResponse>> VerifyApiKeyAsync(
@@ -657,4 +660,31 @@ public class EnhancedApiKeysController(
     }
 
     #endregion
-} 
+}
+
+/// <summary>
+/// Replaces the body-binding error of an API key action so the raw key is never echoed (EN)<br/>
+/// Thay lỗi bind body của action API key để không bao giờ trả lại key thô (VI)
+/// </summary>
+/// <remarks>
+/// The JSON input formatter copies the offending body text into the "$" model state error, and the
+/// automatic 400 response of [ApiController] would send it back to the caller. This filter runs before
+/// that response is built and keeps the 400 structure with a fixed message.
+/// </remarks>
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class RedactApiKeyBindingErrorsAttribute : ActionFilterAttribute
+{
+    public RedactApiKeyBindingErrorsAttribute() => Order = int.MinValue;
+
+    /// <inheritdoc />
+    public override void OnActionExecuting(ActionExecutingContext context)
+    {
+        if (context.ModelState.IsValid || !context.ModelState.ContainsKey("$"))
+        {
+            return;
+        }
+
+        context.ModelState.Remove("$");
+        context.ModelState.AddModelError("$", "The request body must be a JSON string.");
+    }
+}

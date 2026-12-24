@@ -168,6 +168,34 @@ public class AuthLoginLockedAndApiKeyExchangeTests : IClassFixture<WebApplicatio
         response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
 
+    [Fact]
+    public async Task Exchange_WithBareNonJsonBody_Returns400WithoutEchoingKey()
+    {
+        var (_, created) = await CreateUserWithKeyAsync();
+        // A raw key without JSON quotes is not a valid JSON string, so model binding rejects it.
+        using var content = new StringContent(created.ApiKey, Encoding.UTF8, "application/json");
+
+        var response = await _client.PostAsync("/api/v1/api-keys/exchange", content);
+
+        var body = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        body.Should().NotBeNullOrWhiteSpace("the 400 keeps a structured error body");
+        body.Should().NotContain(created.ApiKey, "the raw API key must never be echoed back");
+    }
+
+    [Fact]
+    public async Task Verify_WithBareNonJsonBody_Returns400WithoutEchoingKey()
+    {
+        var (_, created) = await CreateUserWithKeyAsync();
+        using var content = new StringContent(created.ApiKey, Encoding.UTF8, "application/json");
+
+        var response = await _client.PostAsync("/api/v1/api-keys/verify", content);
+
+        var body = await response.Content.ReadAsStringAsync();
+        response.StatusCode.Should().Be(HttpStatusCode.BadRequest);
+        body.Should().NotContain(created.ApiKey, "the raw API key must never be echoed back");
+    }
+
     private async Task<(User User, CreateApiKeyResponse Created)> CreateUserWithKeyAsync()
     {
         var user = await _helper.CreateTestUserAsync();
