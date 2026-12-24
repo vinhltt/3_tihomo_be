@@ -330,9 +330,10 @@ public class TransactionServiceDebtLockTests
     }
 
     /// <summary>
-    ///     (EN) A transaction without any debt link accepts a change of every field that is locked on a linked one,
-    ///     the owner included.<br />
-    ///     (VI) Giao dịch không gắn nợ nhận thay đổi của mọi trường bị khóa ở giao dịch đang gắn nợ, kể cả owner.
+    ///     (EN) A transaction without any debt link accepts a change of every field that is locked on a linked one.
+    ///     The owner is outside this test because no update changes it.<br />
+    ///     (VI) Giao dịch không gắn nợ nhận thay đổi của mọi trường bị khóa ở giao dịch đang gắn nợ. Owner nằm ngoài
+    ///     test này vì không thao tác sửa nào đổi owner.
     /// </summary>
     [Fact]
     public async Task UpdateAsync_ShouldApplyEveryChange_WhenTransactionIsNotLinked()
@@ -345,7 +346,6 @@ public class TransactionServiceDebtLockTests
         request.RevenueAmount += 0.01m;
         request.AccountId = OtherAccountId;
         request.TransactionDate = request.TransactionDate.AddTicks(1);
-        request.UserId = OtherOwnerId;
         request.Deleted = "1";
 
         // Act
@@ -358,7 +358,6 @@ public class TransactionServiceDebtLockTests
         written.RevenueAmount.Should().Be(20.26m);
         written.AccountId.Should().Be(OtherAccountId);
         written.TransactionDate.Should().Be(StoredDate.AddTicks(1));
-        written.UserId.Should().Be(OtherOwnerId);
         written.Description.Should().Be("Edited description");
     }
 
