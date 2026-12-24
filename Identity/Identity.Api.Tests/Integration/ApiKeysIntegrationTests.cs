@@ -462,6 +462,110 @@ public class ApiKeysIntegrationTests : IClassFixture<WebApplicationFactory<Progr
 
     #endregion
 
+    #region Ownership Tests (THM-36)
+
+    [Theory]
+    [InlineData("get")]
+    [InlineData("update")]
+    [InlineData("revoke")]
+    [InlineData("delete")]
+    [InlineData("rotate")]
+    [InlineData("analytics")]
+    public async Task ManageById_ByAnotherUser_Returns404AndLeavesKeyIntact(string operation)
+    {
+        // Arrange: user A owns the key, user B is signed in
+        var (keyId, rawKey, jwtB) = await CreateKeyOfUserAWithUserBAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", jwtB);
+
+        // Act
+        var response = await SendManageRequestAsync(operation, keyId);
+
+        // Assert: another user's key looks exactly like a missing key
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound, $"user B must not be able to {operation} the key of user A");
+
+        // The key of A is untouched: still exchangeable and not renamed
+        _client.DefaultRequestHeaders.Authorization = null;
+        var exchange = await _client.PostAsync("/api/v1/api-keys/exchange", CreateJsonContent(rawKey));
+        exchange.StatusCode.Should().Be(HttpStatusCode.OK, "the key of user A must survive the attempt of user B");
+
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _jwtToken);
+        var details = await _client.GetAsync($"/api/v1/api-keys/{keyId}");
+        details.StatusCode.Should().Be(HttpStatusCode.OK);
+        var detailsBody = await DeserializeResponseAsync<ApiKeyResponse>(details);
+        detailsBody!.Name.Should().Be("Owner Key");
+    }
+
+    [Theory]
+    [InlineData("get", HttpStatusCode.OK)]
+    [InlineData("update", HttpStatusCode.OK)]
+    [InlineData("rotate", HttpStatusCode.OK)]
+    [InlineData("analytics", HttpStatusCode.OK)]
+    [InlineData("revoke", HttpStatusCode.NoContent)]
+    [InlineData("delete", HttpStatusCode.NoContent)]
+    public async Task ManageById_ByOwner_StillSucceeds(string operation, HttpStatusCode expected)
+    {
+        var (keyId, _, _) = await CreateKeyOfUserAWithUserBAsync();
+        _client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", _jwtToken);
+
+        var response = await SendManageRequestAsync(operation, keyId);
+
+        response.StatusCode.Should().Be(expected);
+    }
+
+    private async Task<(Guid KeyId, string RawKey, string JwtOfUserB)> CreateKeyOfUserAWithUserBAsync()
+    {
+        await InitializeTestAsync();
+
+        var createRequest = new CreateApiKeyRequest
+        {
+            Name = "Owner Key",
+            Description = "Key of user A",
+            Scopes = ["read"],
+            ExpiresAt = DateTime.UtcNow.AddDays(30),
+            RateLimitPerMinute = 100
+        };
+        var created = await _client.PostAsync("/api/v1/api-keys", CreateJsonContent(createRequest));
+        created.StatusCode.Should().Be(HttpStatusCode.Created);
+        var key = await DeserializeResponseAsync<CreateApiKeyResponse>(created);
+
+        var userB = new User
+        {
+            Id = Guid.CreateVersion7(),
+            Email = "other-user@tihomo.local",
+            Username = "otheruser",
+            Name = "Other User",
+            FullName = "Other User",
+            PasswordHash = "test_hash",
+            IsActive = true,
+            CreatedAt = DateTime.UtcNow,
+            UpdatedAt = DateTime.UtcNow
+        };
+        using var scope = _factory.Services.CreateScope();
+        var context = scope.ServiceProvider.GetRequiredService<IdentityDbContext>();
+        context.Users.Add(userB);
+        await context.SaveChangesAsync();
+        var jwtB = scope.ServiceProvider.GetRequiredService<IJwtService>().GenerateAccessToken(userB);
+
+        return (key!.Id, key.ApiKey, jwtB);
+    }
+
+    private Task<HttpResponseMessage> SendManageRequestAsync(string operation, Guid keyId)
+    {
+        var url = $"/api/v1/api-keys/{keyId}";
+        return operation switch
+        {
+            "get" => _client.GetAsync(url),
+            "update" => _client.PutAsync(url, CreateJsonContent(new UpdateApiKeyRequest { Name = "Renamed", Description = "Changed" })),
+            "revoke" => _client.PostAsync($"{url}/revoke", null),
+            "delete" => _client.DeleteAsync(url),
+            "rotate" => _client.PostAsync($"{url}/rotate", null),
+            "analytics" => _client.GetAsync($"{url}/analytics"),
+            _ => throw new ArgumentOutOfRangeException(nameof(operation), operation, "Unknown operation")
+        };
+    }
+
+    #endregion
+
     #region Cleanup
 
     public async ValueTask DisposeAsync()

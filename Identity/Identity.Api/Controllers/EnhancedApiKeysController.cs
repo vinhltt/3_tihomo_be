@@ -179,7 +179,17 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            var response = await apiKeyService.GetApiKeyByIdAsync(apiKeyId, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return Unauthorized(new ProblemDetails
+                {
+                    Title = "Unauthorized",
+                    Detail = "User ID not found in token",
+                    Status = StatusCodes.Status401Unauthorized
+                });
+            }
+
+            var response = await apiKeyService.GetApiKeyByIdAsync(userId, apiKeyId, cancellationToken);
             return Ok(response);
         }
         catch (KeyNotFoundException)
@@ -265,7 +275,17 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            var response = await apiKeyService.UpdateApiKeyAsync(apiKeyId, request, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return Unauthorized(new ProblemDetails
+                {
+                    Title = "Unauthorized",
+                    Detail = "User ID not found in token",
+                    Status = StatusCodes.Status401Unauthorized
+                });
+            }
+
+            var response = await apiKeyService.UpdateApiKeyAsync(userId, apiKeyId, request, cancellationToken);
             
             logger.LogInformation("API key {ApiKeyId} updated successfully", apiKeyId);
             
@@ -317,7 +337,17 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            await apiKeyService.RevokeApiKeyAsync(apiKeyId, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return Unauthorized(new ProblemDetails
+                {
+                    Title = "Unauthorized",
+                    Detail = "User ID not found in token",
+                    Status = StatusCodes.Status401Unauthorized
+                });
+            }
+
+            await apiKeyService.RevokeApiKeyAsync(userId, apiKeyId, cancellationToken);
             
             logger.LogInformation("API key {ApiKeyId} revoked successfully", apiKeyId);
             
@@ -360,7 +390,17 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            await apiKeyService.DeleteApiKeyAsync(apiKeyId, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return Unauthorized(new ProblemDetails
+                {
+                    Title = "Unauthorized",
+                    Detail = "User ID not found in token",
+                    Status = StatusCodes.Status401Unauthorized
+                });
+            }
+
+            await apiKeyService.DeleteApiKeyAsync(userId, apiKeyId, cancellationToken);
             
             logger.LogInformation("API key {ApiKeyId} deleted successfully", apiKeyId);
             
@@ -520,7 +560,17 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            var response = await apiKeyService.RotateApiKeyAsync(apiKeyId, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return Unauthorized(new ProblemDetails
+                {
+                    Title = "Unauthorized",
+                    Detail = "User ID not found in token",
+                    Status = StatusCodes.Status401Unauthorized
+                });
+            }
+
+            var response = await apiKeyService.RotateApiKeyAsync(userId, apiKeyId, cancellationToken);
             
             logger.LogInformation("API key {ApiKeyId} rotated successfully", apiKeyId);
             
@@ -570,7 +620,17 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            var response = await apiKeyService.GetUsageAnalyticsAsync(apiKeyId, request, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return Unauthorized(new ProblemDetails
+                {
+                    Title = "Unauthorized",
+                    Detail = "User ID not found in token",
+                    Status = StatusCodes.Status401Unauthorized
+                });
+            }
+
+            var response = await apiKeyService.GetUsageAnalyticsAsync(userId, apiKeyId, request, cancellationToken);
             return Ok(response);
         }
         catch (KeyNotFoundException)
@@ -658,6 +718,17 @@ public class EnhancedApiKeysController(
             });
         }
     }
+
+    #endregion
+
+    #region Helpers
+
+    /// <summary>
+    /// Read the caller's user id from the NameIdentifier claim only (EN)<br/>
+    /// Đọc user id của người gọi chỉ từ claim NameIdentifier (VI)
+    /// </summary>
+    private bool TryGetUserId(out Guid userId) =>
+        Guid.TryParse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value, out userId);
 
     #endregion
 }
