@@ -122,11 +122,27 @@ public class AuthController(
     }
 
     /// <summary>
-    /// Basic login with real JWT token generation (EN)<br/>
-    /// Login cơ bản với tạo JWT token thật (VI)
+    /// Username/password login is locked: always returns 403 and never issues a token (EN)<br/>
+    /// Login username/password bị khóa: luôn trả 403 và không bao giờ phát token (VI)
     /// </summary>
     [HttpPost("login")]
-    public async Task<ActionResult<LoginResponse>> Login([FromBody] LoginRequest request)
+    [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
+    public ActionResult<LoginResponse> Login([FromBody] LoginRequest request)
+    {
+        // Do not log the username or password.
+        logger.LogWarning("Rejected password login attempt: password login is not supported");
+
+        return StatusCode(StatusCodes.Status403Forbidden, new ProblemDetails
+        {
+            Title = "Forbidden",
+            Detail = "Password login is not supported. Use Google login or an API key.",
+            Status = StatusCodes.Status403Forbidden
+        });
+    }
+
+    // Kept intentionally for a future real internal login (THM-36); not wired to any route.
+    // Issues a token for an unverified, freshly created user, so it must never be called as-is.
+    private async Task<ActionResult<LoginResponse>> IssueUnverifiedLoginAsync(LoginRequest request)
     {
         try
         {
