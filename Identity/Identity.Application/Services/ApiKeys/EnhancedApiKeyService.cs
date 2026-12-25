@@ -158,10 +158,10 @@ public class EnhancedApiKeyService(
     /// Get API key by ID with enhanced details (EN)<br/>
     /// Lấy API key theo ID với thông tin chi tiết nâng cao (VI)
     /// </summary>
-    public async Task<ApiKeyResponse> GetApiKeyByIdAsync(Guid apiKeyId, CancellationToken cancellationToken = default)
+    public async Task<ApiKeyResponse> GetApiKeyByIdAsync(Guid userId, Guid apiKeyId, CancellationToken cancellationToken = default)
     {
         var apiKey = await apiKeyRepository.GetByIdAsync(apiKeyId, cancellationToken);
-        if (apiKey == null)
+        if (apiKey == null || apiKey.UserId != userId)
             throw new KeyNotFoundException($"API key with ID {apiKeyId} not found");
 
         return MapToApiKeyResponse(apiKey);
@@ -205,11 +205,11 @@ public class EnhancedApiKeyService(
     /// Update API key with enhanced properties (EN)<br/>
     /// Cập nhật API key với thuộc tính nâng cao (VI)
     /// </summary>
-    public async Task<ApiKeyResponse> UpdateApiKeyAsync(Guid apiKeyId, UpdateApiKeyRequest request,
+    public async Task<ApiKeyResponse> UpdateApiKeyAsync(Guid userId, Guid apiKeyId, UpdateApiKeyRequest request,
         CancellationToken cancellationToken = default)
     {
         var apiKey = await apiKeyRepository.GetByIdAsync(apiKeyId, cancellationToken);
-        if (apiKey == null)
+        if (apiKey == null || apiKey.UserId != userId)
             throw new KeyNotFoundException($"API key with ID {apiKeyId} not found");
 
         // Update properties if provided
@@ -255,10 +255,10 @@ public class EnhancedApiKeyService(
     /// Revoke API key (EN)<br/>
     /// Thu hồi API key (VI)
     /// </summary>
-    public async Task RevokeApiKeyAsync(Guid apiKeyId, CancellationToken cancellationToken = default)
+    public async Task RevokeApiKeyAsync(Guid userId, Guid apiKeyId, CancellationToken cancellationToken = default)
     {
         var apiKey = await apiKeyRepository.GetByIdAsync(apiKeyId, cancellationToken);
-        if (apiKey == null)
+        if (apiKey == null || apiKey.UserId != userId)
             throw new KeyNotFoundException($"API key with ID {apiKeyId} not found");
 
         apiKey.Status = ApiKeyStatus.Revoked;
@@ -274,10 +274,10 @@ public class EnhancedApiKeyService(
     /// Delete API key permanently (EN)<br/>
     /// Xóa API key vĩnh viễn (VI)
     /// </summary>
-    public async Task DeleteApiKeyAsync(Guid apiKeyId, CancellationToken cancellationToken = default)
+    public async Task DeleteApiKeyAsync(Guid userId, Guid apiKeyId, CancellationToken cancellationToken = default)
     {
         var apiKey = await apiKeyRepository.GetByIdAsync(apiKeyId, cancellationToken);
-        if (apiKey == null)
+        if (apiKey == null || apiKey.UserId != userId)
             throw new KeyNotFoundException($"API key with ID {apiKeyId} not found");
 
         await apiKeyRepository.DeleteAsync(apiKeyId, cancellationToken);
@@ -357,11 +357,11 @@ public class EnhancedApiKeyService(
     /// Rotate API key (generate new key, keep same settings) (EN)<br/>
     /// Xoay API key (tạo key mới, giữ nguyên cài đặt) (VI)
     /// </summary>
-    public async Task<RotateApiKeyResponse> RotateApiKeyAsync(Guid apiKeyId,
+    public async Task<RotateApiKeyResponse> RotateApiKeyAsync(Guid userId, Guid apiKeyId,
         CancellationToken cancellationToken = default)
     {
         var apiKey = await apiKeyRepository.GetByIdAsync(apiKeyId, cancellationToken);
-        if (apiKey == null)
+        if (apiKey == null || apiKey.UserId != userId)
             throw new KeyNotFoundException($"API key with ID {apiKeyId} not found");
 
         var oldKeyPrefix = apiKey.KeyPrefix;
@@ -396,11 +396,11 @@ public class EnhancedApiKeyService(
     /// Get usage analytics for API key (EN)<br/>
     /// Lấy phân tích sử dụng cho API key (VI)
     /// </summary>
-    public async Task<ApiKeyUsageResponse> GetUsageAnalyticsAsync(Guid apiKeyId, UsageQueryRequest request,
+    public async Task<ApiKeyUsageResponse> GetUsageAnalyticsAsync(Guid userId, Guid apiKeyId, UsageQueryRequest request,
         CancellationToken cancellationToken = default)
     {
         var apiKey = await apiKeyRepository.GetByIdAsync(apiKeyId, cancellationToken);
-        if (apiKey == null)
+        if (apiKey == null || apiKey.UserId != userId)
             throw new KeyNotFoundException($"API key with ID {apiKeyId} not found");
 
         // Get usage logs

@@ -118,10 +118,6 @@ public class ApiKeyPerformanceMiddleware(RequestDelegate next, ILogger<ApiKeyPer
         if (!string.IsNullOrEmpty(authHeader) && authHeader.StartsWith("Bearer tihomo_"))
             return true;
 
-        // Check query parameter
-        if (context.Request.Query.ContainsKey("api_key"))
-            return true;
-
         return false;
     }
 

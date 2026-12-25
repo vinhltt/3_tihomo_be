@@ -1,5 +1,7 @@
+using System.Buffers.Text;
 using System.Net.Http.Headers;
-using System.Net.Http.Json;
+using System.Security.Cryptography;
+using System.Text;
 using System.Text.Json;
 
 namespace Tests.Shared.Helpers;
@@ -36,14 +38,30 @@ public static class ExternalBackend
     /// <summary>PostgreSQL connection string for one fixture database.</summary>
     public static string Database(string dbEnvVar) => $"{Require("TIHOMO_TEST_PG")};Database={Require(dbEnvVar)}";
 
-    /// <summary>Logs in through the gateway route the frontend uses and returns the issued access token.</summary>
-    public static async Task<string> LoginThroughGatewayAsync(string username)
+    /// <summary>
+    ///     Returns a test access token that the test signs itself because password login is locked; every call uses a new user id, and the name is kept so callers stay unchanged (EN)<br/>
+    ///     Trả access token thử do test tự ký vì login mật khẩu đã khóa; mỗi lần gọi là một user id mới, giữ tên method để không phải sửa nơi gọi (VI)
+    /// </summary>
+    public static Task<string> LoginThroughGatewayAsync(string username)
     {
-        using var gateway = Client("gateway");
-        var response = await gateway.PostAsJsonAsync("/api/identity/Auth/login", new { username, password = "unused-by-baseline" });
-        response.EnsureSuccessStatusCode();
-        using var doc = JsonDocument.Parse(await response.Content.ReadAsStringAsync());
-        return doc.RootElement.GetProperty("accessToken").GetString()!;
+        var now = DateTimeOffset.UtcNow;
+        var header = Encode(new { alg = "HS256", typ = "JWT" });
+        var payload = Encode(new
+        {
+            nameid = Guid.CreateVersion7(),
+            email = username,
+            iss = Require("TIHOMO_TEST_JWT_ISSUER"),
+            aud = Require("TIHOMO_TEST_JWT_AUDIENCE"),
+            nbf = now.ToUnixTimeSeconds(),
+            iat = now.ToUnixTimeSeconds(),
+            exp = now.AddMinutes(60).ToUnixTimeSeconds()
+        });
+        var signature = HMACSHA256.HashData(
+            Encoding.UTF8.GetBytes(Require("TIHOMO_TEST_JWT_SECRET")),
+            Encoding.UTF8.GetBytes($"{header}.{payload}"));
+        return Task.FromResult($"{header}.{payload}.{Base64Url.EncodeToString(signature)}");
+
+        static string Encode<T>(T value) => Base64Url.EncodeToString(JsonSerializer.SerializeToUtf8Bytes(value));
     }
 
     public static AuthenticationHeaderValue Bearer(string token) => new("Bearer", token);

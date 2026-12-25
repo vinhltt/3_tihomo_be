@@ -19,7 +19,6 @@ public class EnhancedApiKeyAuthenticationMiddleware(
     ILogger<EnhancedApiKeyAuthenticationMiddleware> logger)
 {
     private const string ApiKeyHeaderName = "X-API-Key";
-    private const string ApiKeyQueryParam = "api_key";
 
     /// <summary>
     /// Process HTTP request with hybrid authentication support (JWT + API Key) (EN)<br/>
@@ -86,8 +85,8 @@ public class EnhancedApiKeyAuthenticationMiddleware(
     }
 
     /// <summary>
-    /// Extract API key from request headers or query parameters (EN)<br/>
-    /// Trích xuất khóa API từ headers hoặc query parameters (VI)
+    /// Extract API key from request headers only; a key in the URL would end up in traces and logs (EN)<br/>
+    /// Chỉ trích xuất khóa API từ headers; key nằm trên URL sẽ bị ghi vào trace và log (VI)
     /// </summary>
     private static string? ExtractApiKey(HttpContext context)
     {
@@ -95,12 +94,6 @@ public class EnhancedApiKeyAuthenticationMiddleware(
         if (context.Request.Headers.TryGetValue(ApiKeyHeaderName, out var headerValue))
         {
             return headerValue.FirstOrDefault();
-        }
-
-        // Try query parameter
-        if (context.Request.Query.TryGetValue(ApiKeyQueryParam, out var queryValue))
-        {
-            return queryValue.FirstOrDefault();
         }
 
         // Try Authorization header with Bearer scheme

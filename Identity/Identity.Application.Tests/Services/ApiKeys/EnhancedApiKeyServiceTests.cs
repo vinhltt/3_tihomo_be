@@ -250,6 +250,7 @@ public class EnhancedApiKeyServiceTests
         var apiKey = new ApiKey
         {
             Id = _testApiKeyId,
+            UserId = _testUserId,
             Name = "Test Key",
             Status = Domain.Enums.ApiKeyStatus.Active
         };
@@ -258,7 +259,7 @@ public class EnhancedApiKeyServiceTests
             .ReturnsAsync(apiKey);
 
         // Act
-        var result = await _service.GetApiKeyByIdAsync(_testApiKeyId);
+        var result = await _service.GetApiKeyByIdAsync(_testUserId, _testApiKeyId);
 
         // Assert
         result.Should().NotBeNull();
@@ -274,7 +275,7 @@ public class EnhancedApiKeyServiceTests
             .ReturnsAsync((ApiKey?)null);
 
         // Act & Assert
-        await _service.Invoking(x => x.GetApiKeyByIdAsync(_testApiKeyId))
+        await _service.Invoking(x => x.GetApiKeyByIdAsync(_testUserId, _testApiKeyId))
             .Should().ThrowAsync<KeyNotFoundException>()
             .WithMessage($"API key with ID {_testApiKeyId} not found");
     }
@@ -290,6 +291,7 @@ public class EnhancedApiKeyServiceTests
         var apiKey = new ApiKey
         {
             Id = _testApiKeyId,
+            UserId = _testUserId,
             Status = Domain.Enums.ApiKeyStatus.Active
         };
 
@@ -297,7 +299,7 @@ public class EnhancedApiKeyServiceTests
             .ReturnsAsync(apiKey);
 
         // Act
-        await _service.RevokeApiKeyAsync(_testApiKeyId);
+        await _service.RevokeApiKeyAsync(_testUserId, _testApiKeyId);
 
         // Assert
         apiKey.Status.Should().Be(Domain.Enums.ApiKeyStatus.Revoked);
@@ -314,7 +316,7 @@ public class EnhancedApiKeyServiceTests
             .ReturnsAsync((ApiKey?)null);
 
         // Act & Assert
-        await _service.Invoking(x => x.RevokeApiKeyAsync(_testApiKeyId))
+        await _service.Invoking(x => x.RevokeApiKeyAsync(_testUserId, _testApiKeyId))
             .Should().ThrowAsync<KeyNotFoundException>()
             .WithMessage($"API key with ID {_testApiKeyId} not found");
     }
@@ -330,6 +332,7 @@ public class EnhancedApiKeyServiceTests
         var apiKey = new ApiKey
         {
             Id = _testApiKeyId,
+            UserId = _testUserId,
             KeyPrefix = "tihomo_oldkey",
             KeyHash = "oldhash"
         };
@@ -340,7 +343,7 @@ public class EnhancedApiKeyServiceTests
             .Returns("newhash");
 
         // Act
-        var result = await _service.RotateApiKeyAsync(_testApiKeyId);
+        var result = await _service.RotateApiKeyAsync(_testUserId, _testApiKeyId);
 
         // Assert
         result.Should().NotBeNull();
@@ -349,6 +352,53 @@ public class EnhancedApiKeyServiceTests
         result.OldKeyPrefix.Should().Be("tihomo_oldkey");
         apiKey.KeyHash.Should().Be("newhash");
         _mockApiKeyRepository.Verify(x => x.UpdateAsync(apiKey, It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    #endregion
+
+    #region Ownership Tests (THM-36)
+
+    [Fact]
+    public async Task RevokeApiKeyAsync_WhenKeyBelongsToAnotherUser_ShouldThrowAndLeaveKeyUntouched()
+    {
+        // Arrange
+        var apiKey = new ApiKey { Id = _testApiKeyId, UserId = _testUserId, Status = Domain.Enums.ApiKeyStatus.Active };
+        _mockApiKeyRepository.Setup(x => x.GetByIdAsync(_testApiKeyId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(apiKey);
+
+        // Act & Assert
+        await _service.Invoking(x => x.RevokeApiKeyAsync(Guid.CreateVersion7(), _testApiKeyId))
+            .Should().ThrowAsync<KeyNotFoundException>();
+        apiKey.Status.Should().Be(Domain.Enums.ApiKeyStatus.Active);
+        _mockApiKeyRepository.Verify(x => x.UpdateAsync(It.IsAny<ApiKey>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task RotateApiKeyAsync_WhenKeyBelongsToAnotherUser_ShouldThrowAndKeepHash()
+    {
+        // Arrange
+        var apiKey = new ApiKey { Id = _testApiKeyId, UserId = _testUserId, KeyHash = "oldhash" };
+        _mockApiKeyRepository.Setup(x => x.GetByIdAsync(_testApiKeyId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(apiKey);
+
+        // Act & Assert
+        await _service.Invoking(x => x.RotateApiKeyAsync(Guid.CreateVersion7(), _testApiKeyId))
+            .Should().ThrowAsync<KeyNotFoundException>();
+        apiKey.KeyHash.Should().Be("oldhash");
+        _mockApiKeyRepository.Verify(x => x.UpdateAsync(It.IsAny<ApiKey>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task GetApiKeyByIdAsync_WhenKeyBelongsToAnotherUser_ShouldThrowException()
+    {
+        // Arrange
+        var apiKey = new ApiKey { Id = _testApiKeyId, UserId = _testUserId, Name = "Test Key" };
+        _mockApiKeyRepository.Setup(x => x.GetByIdAsync(_testApiKeyId, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(apiKey);
+
+        // Act & Assert
+        await _service.Invoking(x => x.GetApiKeyByIdAsync(Guid.CreateVersion7(), _testApiKeyId))
+            .Should().ThrowAsync<KeyNotFoundException>();
     }
 
     #endregion

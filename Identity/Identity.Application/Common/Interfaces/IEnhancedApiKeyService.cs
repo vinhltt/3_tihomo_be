@@ -28,7 +28,9 @@ public interface IEnhancedApiKeyService
     /// Get API key by ID with enhanced details (EN)<br/>
     /// Lấy API key theo ID với thông tin chi tiết nâng cao (VI)
     /// </summary>
-    Task<ApiKeyResponse> GetApiKeyByIdAsync(Guid apiKeyId, CancellationToken cancellationToken = default);
+    /// <param name="userId">Owner taken from the caller's token; a key of another user is treated as not found (EN)<br/>Chủ sở hữu lấy từ token của người gọi; key của user khác coi như không tồn tại (VI)</param>
+    /// <exception cref="KeyNotFoundException">The key does not exist or belongs to another user (EN)<br/>Key không tồn tại hoặc thuộc user khác (VI)</exception>
+    Task<ApiKeyResponse> GetApiKeyByIdAsync(Guid userId, Guid apiKeyId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Get user's API keys with filtering and pagination (EN)<br/>
@@ -41,20 +43,26 @@ public interface IEnhancedApiKeyService
     /// Update API key with enhanced properties (EN)<br/>
     /// Cập nhật API key với thuộc tính nâng cao (VI)
     /// </summary>
-    Task<ApiKeyResponse> UpdateApiKeyAsync(Guid apiKeyId, UpdateApiKeyRequest request,
+    /// <param name="userId">Owner taken from the caller's token; a key of another user is treated as not found (EN)<br/>Chủ sở hữu lấy từ token của người gọi; key của user khác coi như không tồn tại (VI)</param>
+    /// <exception cref="KeyNotFoundException">The key does not exist or belongs to another user (EN)<br/>Key không tồn tại hoặc thuộc user khác (VI)</exception>
+    Task<ApiKeyResponse> UpdateApiKeyAsync(Guid userId, Guid apiKeyId, UpdateApiKeyRequest request,
         CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Revoke API key (EN)<br/>
     /// Thu hồi API key (VI)
     /// </summary>
-    Task RevokeApiKeyAsync(Guid apiKeyId, CancellationToken cancellationToken = default);
+    /// <param name="userId">Owner taken from the caller's token; a key of another user is treated as not found (EN)<br/>Chủ sở hữu lấy từ token của người gọi; key của user khác coi như không tồn tại (VI)</param>
+    /// <exception cref="KeyNotFoundException">The key does not exist or belongs to another user (EN)<br/>Key không tồn tại hoặc thuộc user khác (VI)</exception>
+    Task RevokeApiKeyAsync(Guid userId, Guid apiKeyId, CancellationToken cancellationToken = default);
 
     /// <summary>
     /// Delete API key permanently (EN)<br/>
     /// Xóa API key vĩnh viễn (VI)
     /// </summary>
-    Task DeleteApiKeyAsync(Guid apiKeyId, CancellationToken cancellationToken = default);
+    /// <param name="userId">Owner taken from the caller's token; a key of another user is treated as not found (EN)<br/>Chủ sở hữu lấy từ token của người gọi; key của user khác coi như không tồn tại (VI)</param>
+    /// <exception cref="KeyNotFoundException">The key does not exist or belongs to another user (EN)<br/>Key không tồn tại hoặc thuộc user khác (VI)</exception>
+    Task DeleteApiKeyAsync(Guid userId, Guid apiKeyId, CancellationToken cancellationToken = default);
 
     #endregion
 
@@ -71,7 +79,9 @@ public interface IEnhancedApiKeyService
     /// Rotate API key (generate new key, keep same settings) (EN)<br/>
     /// Xoay API key (tạo key mới, giữ nguyên cài đặt) (VI)
     /// </summary>
-    Task<RotateApiKeyResponse> RotateApiKeyAsync(Guid apiKeyId,
+    /// <param name="userId">Owner taken from the caller's token; a key of another user is treated as not found (EN)<br/>Chủ sở hữu lấy từ token của người gọi; key của user khác coi như không tồn tại (VI)</param>
+    /// <exception cref="KeyNotFoundException">The key does not exist or belongs to another user (EN)<br/>Key không tồn tại hoặc thuộc user khác (VI)</exception>
+    Task<RotateApiKeyResponse> RotateApiKeyAsync(Guid userId, Guid apiKeyId,
         CancellationToken cancellationToken = default);
 
     /// <summary>
@@ -89,7 +99,9 @@ public interface IEnhancedApiKeyService
     /// Get usage analytics for API key (EN)<br/>
     /// Lấy phân tích sử dụng cho API key (VI)
     /// </summary>
-    Task<ApiKeyUsageResponse> GetUsageAnalyticsAsync(Guid apiKeyId, UsageQueryRequest request,
+    /// <param name="userId">Owner taken from the caller's token; a key of another user is treated as not found (EN)<br/>Chủ sở hữu lấy từ token của người gọi; key của user khác coi như không tồn tại (VI)</param>
+    /// <exception cref="KeyNotFoundException">The key does not exist or belongs to another user (EN)<br/>Key không tồn tại hoặc thuộc user khác (VI)</exception>
+    Task<ApiKeyUsageResponse> GetUsageAnalyticsAsync(Guid userId, Guid apiKeyId, UsageQueryRequest request,
         CancellationToken cancellationToken = default);
 
     #endregion

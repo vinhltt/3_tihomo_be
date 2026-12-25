@@ -2,6 +2,7 @@ using Identity.Application.Common.Interfaces;
 using Identity.Contracts;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
 using System.ComponentModel.DataAnnotations;
 using System.Security.Claims;
 
@@ -178,7 +179,12 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            var response = await apiKeyService.GetApiKeyByIdAsync(apiKeyId, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return UserIdMissingFromToken();
+            }
+
+            var response = await apiKeyService.GetApiKeyByIdAsync(userId, apiKeyId, cancellationToken);
             return Ok(response);
         }
         catch (KeyNotFoundException)
@@ -264,7 +270,12 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            var response = await apiKeyService.UpdateApiKeyAsync(apiKeyId, request, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return UserIdMissingFromToken();
+            }
+
+            var response = await apiKeyService.UpdateApiKeyAsync(userId, apiKeyId, request, cancellationToken);
             
             logger.LogInformation("API key {ApiKeyId} updated successfully", apiKeyId);
             
@@ -316,7 +327,12 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            await apiKeyService.RevokeApiKeyAsync(apiKeyId, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return UserIdMissingFromToken();
+            }
+
+            await apiKeyService.RevokeApiKeyAsync(userId, apiKeyId, cancellationToken);
             
             logger.LogInformation("API key {ApiKeyId} revoked successfully", apiKeyId);
             
@@ -359,7 +375,12 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            await apiKeyService.DeleteApiKeyAsync(apiKeyId, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return UserIdMissingFromToken();
+            }
+
+            await apiKeyService.DeleteApiKeyAsync(userId, apiKeyId, cancellationToken);
             
             logger.LogInformation("API key {ApiKeyId} deleted successfully", apiKeyId);
             
@@ -399,6 +420,7 @@ public class EnhancedApiKeysController(
     /// <returns>JWT token response</returns>
     [HttpPost("exchange")]
     [AllowAnonymous]
+    [RedactApiKeyBindingErrors]
     [ProducesResponseType(typeof(ApiKeyExchangeResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status401Unauthorized)]
@@ -461,6 +483,7 @@ public class EnhancedApiKeysController(
     /// <returns>Verification result</returns>
     [HttpPost("verify")]
     [AllowAnonymous]
+    [RedactApiKeyBindingErrors]
     [ProducesResponseType(typeof(VerifyApiKeyResponse), StatusCodes.Status200OK)]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status400BadRequest)]
     public async Task<ActionResult<VerifyApiKeyResponse>> VerifyApiKeyAsync(
@@ -517,7 +540,12 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            var response = await apiKeyService.RotateApiKeyAsync(apiKeyId, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return UserIdMissingFromToken();
+            }
+
+            var response = await apiKeyService.RotateApiKeyAsync(userId, apiKeyId, cancellationToken);
             
             logger.LogInformation("API key {ApiKeyId} rotated successfully", apiKeyId);
             
@@ -567,7 +595,12 @@ public class EnhancedApiKeysController(
     {
         try
         {
-            var response = await apiKeyService.GetUsageAnalyticsAsync(apiKeyId, request, cancellationToken);
+            if (!TryGetUserId(out var userId))
+            {
+                return UserIdMissingFromToken();
+            }
+
+            var response = await apiKeyService.GetUsageAnalyticsAsync(userId, apiKeyId, request, cancellationToken);
             return Ok(response);
         }
         catch (KeyNotFoundException)
@@ -657,4 +690,54 @@ public class EnhancedApiKeysController(
     }
 
     #endregion
-} 
+
+    #region Helpers
+
+    /// <summary>
+    /// Read the caller's user id from the NameIdentifier claim only (EN)<br/>
+    /// Đọc user id của người gọi chỉ từ claim NameIdentifier (VI)
+    /// </summary>
+    private bool TryGetUserId(out Guid userId) =>
+        Guid.TryParse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value, out userId);
+
+    /// <summary>
+    /// 401 response used when the token carries no usable user id (EN)<br/>
+    /// Phản hồi 401 dùng khi token không có user id hợp lệ (VI)
+    /// </summary>
+    private UnauthorizedObjectResult UserIdMissingFromToken() =>
+        Unauthorized(new ProblemDetails
+        {
+            Title = "Unauthorized",
+            Detail = "User ID not found in token",
+            Status = StatusCodes.Status401Unauthorized
+        });
+
+    #endregion
+}
+
+/// <summary>
+/// Replaces the body-binding error of an API key action so the raw key is never echoed (EN)<br/>
+/// Thay lỗi bind body của action API key để không bao giờ trả lại key thô (VI)
+/// </summary>
+/// <remarks>
+/// The JSON input formatter copies the offending body text into the "$" model state error, and the
+/// automatic 400 response of [ApiController] would send it back to the caller. This filter runs before
+/// that response is built and keeps the 400 structure with a fixed message.
+/// </remarks>
+[AttributeUsage(AttributeTargets.Method)]
+internal sealed class RedactApiKeyBindingErrorsAttribute : ActionFilterAttribute
+{
+    public RedactApiKeyBindingErrorsAttribute() => Order = int.MinValue;
+
+    /// <inheritdoc />
+    public override void OnActionExecuting(ActionExecutingContext context)
+    {
+        if (context.ModelState.IsValid || !context.ModelState.ContainsKey("$"))
+        {
+            return;
+        }
+
+        context.ModelState.Remove("$");
+        context.ModelState.AddModelError("$", "The request body must be a JSON string.");
+    }
+}
