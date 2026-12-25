@@ -9,29 +9,35 @@ using Tests.Shared.Helpers;
 namespace CoreFinance.Api.Tests.Integration;
 
 /// <summary>
-///     Characterization: login through the gateway issues a JWT that protected gateway routes accept (EN)<br/>
-///     Characterization: đăng nhập qua gateway phát JWT được route bảo vệ chấp nhận (VI)
+///     Characterization: password login through the gateway is locked; protected gateway routes validate bearer tokens (EN)<br/>
+///     Characterization: đăng nhập mật khẩu qua gateway bị khóa; route bảo vệ của gateway kiểm tra bearer token (VI)
 /// </summary>
 /// <remarks>
-///     Baseline login does not verify passwords; no assertion pins or denies that. Only issuance/routing/validation.
+///     Password login issues no token, so the test signs its own tokens with the environment's JWT settings.
+///     Only the login lock, routing and token validation are proven, not acceptance of an Identity-issued token.
 /// </remarks>
 [Trait("Category", "Characterization")]
 public class GatewayTokenParityTests
 {
     private const string ProtectedRoute = "/api/core-finance/Account/selections";
 
+    /// <summary>
+    ///     Password login through the gateway returns 403 and no access or refresh token (EN)<br/>
+    ///     Đăng nhập mật khẩu qua gateway trả 403, không kèm access token hay refresh token (VI)
+    /// </summary>
     [Fact]
-    public async Task Login_Through_Gateway_Should_Issue_Token_With_Configured_Claims()
+    public async Task Login_Through_Gateway_Should_Return_Forbidden_Without_Tokens()
     {
-        var username = ExternalBackend.NewUser("gateway");
+        using var gateway = ExternalBackend.Client("gateway");
 
-        var token = new JwtSecurityTokenHandler().ReadJwtToken(await ExternalBackend.LoginThroughGatewayAsync(username));
+        var response = await gateway.PostAsJsonAsync("/api/identity/Auth/login",
+            new { username = ExternalBackend.NewUser("gateway"), password = "unused-password" });
+        var body = await response.Content.ReadAsStringAsync();
 
-        token.Issuer.Should().Be(ExternalBackend.Require("TIHOMO_TEST_JWT_ISSUER"));
-        token.Audiences.Should().ContainSingle().Which.Should().Be(ExternalBackend.Require("TIHOMO_TEST_JWT_AUDIENCE"));
-        token.ValidTo.Should().BeAfter(DateTime.UtcNow).And.BeBefore(DateTime.UtcNow.AddDays(1));
-        Guid.TryParse(token.Claims.Single(c => c.Type == "nameid").Value, out _).Should().BeTrue();
-        token.Claims.Single(c => c.Type == "email").Value.Should().Be(username);
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        // Assert on booleans so a regression never writes an issued token into the test output.
+        body.Contains("accessToken", StringComparison.OrdinalIgnoreCase).Should().BeFalse();
+        body.Contains("refreshToken", StringComparison.OrdinalIgnoreCase).Should().BeFalse();
     }
 
     [Fact]
