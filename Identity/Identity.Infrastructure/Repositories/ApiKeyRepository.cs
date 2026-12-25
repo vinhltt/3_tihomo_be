@@ -32,6 +32,19 @@ public class ApiKeyRepository(IdentityDbContext context) : BaseRepository<ApiKey
                 cancellationToken);
     }
 
+    /// <inheritdoc />
+    public override async Task<ApiKey> UpdateAsync(ApiKey entity, CancellationToken cancellationToken = default)
+    {
+        // A tracked key saves only its changed columns. DbSet.Update would mark every column as modified, and a key use
+        // that read the row before a revoke, rotation or delete would write the old values back.
+        // The JSON columns (Scopes, IpWhitelist, SecuritySettings) count as changed only when a new object is assigned.
+        if (Context.Entry(entity).State == EntityState.Detached)
+            DbSet.Update(entity);
+
+        await Context.SaveChangesAsync(cancellationToken);
+        return entity;
+    }
+
     public async Task UpdateLastUsedAsync(Guid apiKeyId, DateTime lastUsedAt,
         CancellationToken cancellationToken = default)
     {
