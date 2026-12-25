@@ -94,9 +94,11 @@ public class TransactionService(
     /// <inheritdoc />
     /// <remarks>
     ///     (EN) A transaction that holds a debt link keeps its owner and rejects a different amount, account, date or owner
-    ///     and any deleted marker; its other fields stay editable.<br />
+    ///     and any deleted marker; its other fields stay editable. Every transaction keeps its stored owner; outside that
+    ///     debt-link check, an owner in the request is ignored.<br />
     ///     (VI) Giao dịch đang giữ liên kết nợ giữ nguyên owner và từ chối số tiền, tài khoản, ngày hoặc owner khác giá trị
-    ///     đang lưu và mọi dấu xóa; các trường còn lại vẫn sửa được.
+    ///     đang lưu và mọi dấu xóa; các trường còn lại vẫn sửa được. Mọi giao dịch đều giữ owner đang lưu; ngoài phép kiểm
+    ///     tra liên kết nợ nói trên, owner trong request bị bỏ qua.
     /// </remarks>
     /// <exception cref="DebtLinkedTransactionLockedException">
     ///     (EN) The request changes a locked field of a debt-linked transaction; nothing is written.<br />
@@ -125,11 +127,7 @@ public class TransactionService(
                 || (request.UserId != null && request.UserId != entity.UserId) || request.Deleted != null))
                 throw new DebtLinkedTransactionLockedException(entity.DebtLinkKind, entity.DebtLinkPermanent);
 
-            var storedUserId = entity.UserId;
             Mapper.Map(request, entity);
-            // An omitted user id maps to null and would detach a debt-linked row from its owner.
-            if (entity.DebtLinkId != null && request.UserId == null)
-                entity.UserId = storedUserId;
 
             if (await _unitOfWork.Repository<Transaction, Guid>().UpdateAsync(entity) == 0)
                 throw new UpdateFailedException(CoreFinanceMessages.EntityUpdateFailed);
