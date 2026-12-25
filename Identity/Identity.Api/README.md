@@ -119,9 +119,9 @@ Authorization: Bearer <jwt-token>
 Authorization: Bearer <api-key>
 # hoặc
 X-API-Key: <api-key>
-# hoặc query parameter
-?api_key=<api-key>
 ```
+
+API key chỉ được gửi qua header, không gửi trên URL.
 
 ## Example Usage
 
