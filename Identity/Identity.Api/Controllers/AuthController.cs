@@ -127,7 +127,7 @@ public class AuthController(
     /// </summary>
     [HttpPost("login")]
     [ProducesResponseType(typeof(ProblemDetails), StatusCodes.Status403Forbidden)]
-    public ActionResult<LoginResponse> Login([FromBody] LoginRequest request)
+    public ActionResult<LoginResponse> Login()
     {
         // Do not log the username or password.
         logger.LogWarning("Rejected password login attempt: password login is not supported");

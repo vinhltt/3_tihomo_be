@@ -75,16 +75,23 @@ public class AuthLoginLockedAndApiKeyExchangeTests : IClassFixture<WebApplicatio
         body.Should().NotContain("refreshToken", because: "a locked login must not issue tokens");
     }
 
-    [Fact]
-    public async Task Login_WithEmptyBody_IsRejectedWithoutServerError()
+    [Theory]
+    [InlineData("", "application/json")]
+    [InlineData("{ not json", "application/json")]
+    [InlineData("username=anyone", "text/plain")]
+    [InlineData(null, null)]
+    public async Task Login_WithUnusableBody_Returns403WithoutTokens(string? requestBody, string? mediaType)
     {
-        var response = await _client.PostAsync("/api/auth/login", new StringContent("", Encoding.UTF8, "application/json"));
+        using var content = requestBody is null ? null : new StringContent(requestBody, Encoding.UTF8, mediaType!);
+
+        var response = await _client.PostAsync("/api/auth/login", content);
 
         var body = await response.Content.ReadAsStringAsync();
 
-        ((int)response.StatusCode).Should().BeInRange(400, 499);
-        body.Should().NotContain("accessToken");
-        body.Should().NotContain("refreshToken");
+        response.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        response.Content.Headers.ContentType?.MediaType.Should().Be("application/problem+json");
+        body.Should().NotContain("accessToken", because: "a locked login must not issue tokens");
+        body.Should().NotContain("refreshToken", because: "a locked login must not issue tokens");
     }
 
     [Fact]

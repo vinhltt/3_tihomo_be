@@ -181,12 +181,7 @@ public class EnhancedApiKeysController(
         {
             if (!TryGetUserId(out var userId))
             {
-                return Unauthorized(new ProblemDetails
-                {
-                    Title = "Unauthorized",
-                    Detail = "User ID not found in token",
-                    Status = StatusCodes.Status401Unauthorized
-                });
+                return UserIdMissingFromToken();
             }
 
             var response = await apiKeyService.GetApiKeyByIdAsync(userId, apiKeyId, cancellationToken);
@@ -277,12 +272,7 @@ public class EnhancedApiKeysController(
         {
             if (!TryGetUserId(out var userId))
             {
-                return Unauthorized(new ProblemDetails
-                {
-                    Title = "Unauthorized",
-                    Detail = "User ID not found in token",
-                    Status = StatusCodes.Status401Unauthorized
-                });
+                return UserIdMissingFromToken();
             }
 
             var response = await apiKeyService.UpdateApiKeyAsync(userId, apiKeyId, request, cancellationToken);
@@ -339,12 +329,7 @@ public class EnhancedApiKeysController(
         {
             if (!TryGetUserId(out var userId))
             {
-                return Unauthorized(new ProblemDetails
-                {
-                    Title = "Unauthorized",
-                    Detail = "User ID not found in token",
-                    Status = StatusCodes.Status401Unauthorized
-                });
+                return UserIdMissingFromToken();
             }
 
             await apiKeyService.RevokeApiKeyAsync(userId, apiKeyId, cancellationToken);
@@ -392,12 +377,7 @@ public class EnhancedApiKeysController(
         {
             if (!TryGetUserId(out var userId))
             {
-                return Unauthorized(new ProblemDetails
-                {
-                    Title = "Unauthorized",
-                    Detail = "User ID not found in token",
-                    Status = StatusCodes.Status401Unauthorized
-                });
+                return UserIdMissingFromToken();
             }
 
             await apiKeyService.DeleteApiKeyAsync(userId, apiKeyId, cancellationToken);
@@ -562,12 +542,7 @@ public class EnhancedApiKeysController(
         {
             if (!TryGetUserId(out var userId))
             {
-                return Unauthorized(new ProblemDetails
-                {
-                    Title = "Unauthorized",
-                    Detail = "User ID not found in token",
-                    Status = StatusCodes.Status401Unauthorized
-                });
+                return UserIdMissingFromToken();
             }
 
             var response = await apiKeyService.RotateApiKeyAsync(userId, apiKeyId, cancellationToken);
@@ -622,12 +597,7 @@ public class EnhancedApiKeysController(
         {
             if (!TryGetUserId(out var userId))
             {
-                return Unauthorized(new ProblemDetails
-                {
-                    Title = "Unauthorized",
-                    Detail = "User ID not found in token",
-                    Status = StatusCodes.Status401Unauthorized
-                });
+                return UserIdMissingFromToken();
             }
 
             var response = await apiKeyService.GetUsageAnalyticsAsync(userId, apiKeyId, request, cancellationToken);
@@ -729,6 +699,18 @@ public class EnhancedApiKeysController(
     /// </summary>
     private bool TryGetUserId(out Guid userId) =>
         Guid.TryParse(User.FindFirst(ClaimTypes.NameIdentifier)?.Value, out userId);
+
+    /// <summary>
+    /// 401 response used when the token carries no usable user id (EN)<br/>
+    /// Phản hồi 401 dùng khi token không có user id hợp lệ (VI)
+    /// </summary>
+    private UnauthorizedObjectResult UserIdMissingFromToken() =>
+        Unauthorized(new ProblemDetails
+        {
+            Title = "Unauthorized",
+            Detail = "User ID not found in token",
+            Status = StatusCodes.Status401Unauthorized
+        });
 
     #endregion
 }
