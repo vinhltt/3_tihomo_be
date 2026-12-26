@@ -2,16 +2,24 @@ using System.Collections;
 using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
+using CoreFinance.Api.Tests.Integration;
+using CoreFinance.Migrations;
 using MassTransit;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.TestHost;
 using Microsoft.EntityFrameworkCore.Diagnostics;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.Extensions.Hosting;
+using Npgsql;
+using OpenTelemetry;
+using OpenTelemetry.Trace;
 using Serilog;
 using Serilog.Core;
 using Serilog.Events;
 using Serilog.Extensions.Logging;
+using Tests.Shared.Helpers;
 
 namespace CoreFinance.Api.Tests.Helpers;
 
@@ -30,24 +38,48 @@ public sealed record CapturedLog(
 }
 
 /// <summary>
-///     The real API host on EF InMemory and the MassTransit test harness, capturing every log event and activity. (EN)<br />
-///     Host API thật trên EF InMemory và MassTransit test harness, bắt mọi sự kiện log và activity. (VI)
+///     One captured activity: its source, operation, trace id, status and every text part it carries. (EN)<br />
+///     Một activity đã bắt: source, operation, trace id, status và mọi phần chữ nó mang theo. (VI)
+/// </summary>
+public sealed record CapturedActivity(
+    string Source,
+    string Operation,
+    string TraceId,
+    ActivityStatusCode Status,
+    IReadOnlyList<(string Part, string Text)> Parts);
+
+/// <summary>
+///     The real API host with the MassTransit test harness, capturing every log event and activity. It runs on EF
+///     InMemory by default, or on its own PostgreSQL database when created with <see cref="CreateOnPostgresAsync" />. (EN)<br />
+///     Host API thật với MassTransit test harness, bắt mọi sự kiện log và activity. Mặc định chạy trên EF InMemory, hoặc
+///     trên database PostgreSQL riêng khi tạo bằng <see cref="CreateOnPostgresAsync" />. (VI)
 /// </summary>
 public sealed class LogPrivacyHost : WebApplicationFactory<Program>
 {
     // Matched by operation name: the API registers its own ActivitySource, which ASP.NET Core hosting then uses too.
-    private const string ServerOperation = "Microsoft.AspNetCore.Hosting.HttpRequestIn";
+    public const string ServerOperation = "Microsoft.AspNetCore.Hosting.HttpRequestIn";
 
     private readonly string _databaseName = $"LogPrivacy_{Guid.CreateVersion7():N}";
     private readonly ConcurrentQueue<CapturedLog> _logs = new();
     private readonly ConcurrentQueue<CapturedActivity> _activities = new();
-    private readonly ActivityListener _listener;
+    private readonly ActivityListener? _listener;
     private readonly Action<IServiceCollection>? _overrideServices;
+    private readonly string? _postgresConnectionString;
+    private bool _postgresDatabaseCreated;
 
-    public LogPrivacyHost(Action<IServiceCollection>? overrideServices = null)
+    public LogPrivacyHost(Action<IServiceCollection>? overrideServices = null) : this(overrideServices, null)
+    {
+    }
+
+    private LogPrivacyHost(Action<IServiceCollection>? overrideServices, string? postgresConnectionString)
     {
         _overrideServices = overrideServices;
+        _postgresConnectionString = postgresConnectionString;
         TestJwt.Configure();
+        // On PostgreSQL, spans are read from the app's own tracer provider instead: a listener that samples every source
+        // would see spans the app never exports, and would see them before the app's processors have run.
+        if (postgresConnectionString is not null) return;
+
         _listener = new ActivityListener
         {
             ShouldListenTo = _ => true,
@@ -58,6 +90,56 @@ public sealed class LogPrivacyHost : WebApplicationFactory<Program>
     }
 
     public IReadOnlyList<CapturedLog> Logs => _logs.ToArray();
+
+    public IReadOnlyList<CapturedActivity> Activities => _activities.ToArray();
+
+    /// <summary>
+    ///     Opt-in real Npgsql mode: a throwaway database on the loopback server of TIHOMO_TEST_PG, migrated from the EF
+    ///     migrations and dropped on dispose. The host runs as Production, so the API registers its own DbContext and
+    ///     tracing. (EN)<br />
+    ///     Chế độ Npgsql thật, phải chọn riêng: database dùng một lần trên server loopback của TIHOMO_TEST_PG, migrate từ
+    ///     EF migrations và xóa khi dispose. Host chạy như Production nên API tự đăng ký DbContext và tracing của nó. (VI)
+    /// </summary>
+    public static async Task<LogPrivacyHost> CreateOnPostgresAsync()
+    {
+        var configured = ExternalBackend.Require("TIHOMO_TEST_PG");
+        // The guard runs before any connection is opened or any database is created.
+        Thm3PostgresFixture.EnsureLoopbackHost(configured);
+        // Match the actual application's timestamp-without-time-zone compatibility setting.
+        AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
+        var connectionString = new NpgsqlConnectionStringBuilder(configured)
+        {
+            Database = $"logprivacy_{Guid.NewGuid():N}"
+        }.ConnectionString;
+
+        var host = new LogPrivacyHost(null, connectionString);
+        try
+        {
+            await host.ExecuteOnServerAsync($"CREATE DATABASE \"{host.PostgresDatabaseName}\"");
+            host._postgresDatabaseCreated = true;
+            await using var context = new CoreFinanceDbContext(
+                DesignTimeDbContextFactory.CreateOptions(connectionString), null!);
+            await context.GetService<IMigrator>().MigrateAsync();
+            return host;
+        }
+        catch
+        {
+            await host.DisposeAsync();
+            throw;
+        }
+    }
+
+    public override async ValueTask DisposeAsync()
+    {
+        await base.DisposeAsync();
+        if (!_postgresDatabaseCreated) return;
+
+        _postgresDatabaseCreated = false;
+        await using var ownPool = new NpgsqlConnection(_postgresConnectionString);
+        NpgsqlConnection.ClearPool(ownPool);
+        // The name is generated privately by this host; never target another database.
+        await ExecuteOnServerAsync($"DROP DATABASE IF EXISTS \"{PostgresDatabaseName}\" WITH (FORCE)");
+    }
 
     /// <summary>
     ///     Waits for the server activity of a request, which stops after the client already has the response. (EN)<br />
@@ -153,16 +235,29 @@ public sealed class LogPrivacyHost : WebApplicationFactory<Program>
 
     protected override void ConfigureWebHost(IWebHostBuilder builder)
     {
-        builder.UseEnvironment("Testing");
+        // Testing skips the API's own DbContext registration, which the InMemory mode replaces.
+        builder.UseEnvironment(_postgresConnectionString is null ? "Testing" : "Production");
+        if (_postgresConnectionString is not null)
+        {
+            builder.UseSetting($"ConnectionStrings:{CoreFinanceDbContext.DEFAULT_CONNECTION_STRING}",
+                _postgresConnectionString);
+            builder.UseSetting("RecurringGeneration:Enabled", "false");
+        }
+
         // An unresolvable broker: if the harness ever stopped replacing RabbitMQ, the import tests would fail loudly.
         builder.UseSetting("RabbitMQ:Host", "rabbitmq.invalid");
         builder.ConfigureTestServices(services =>
         {
-            services.AddDbContext<CoreFinanceDbContext>(options =>
-            {
-                options.UseInMemoryDatabase(_databaseName);
-                options.ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning));
-            });
+            if (_postgresConnectionString is null)
+                services.AddDbContext<CoreFinanceDbContext>(options =>
+                {
+                    options.UseInMemoryDatabase(_databaseName);
+                    options.ConfigureWarnings(warnings => warnings.Ignore(InMemoryEventId.TransactionIgnoredWarning));
+                });
+            else
+                // Appended after every processor and exporter of Program.cs.
+                services.ConfigureOpenTelemetryTracerProvider(tracing =>
+                    tracing.AddProcessor(new CaptureProcessor(_activities)));
             services.AddMassTransitTestHarness(harness =>
                 harness.SetTestTimeouts(testInactivityTimeout: TimeSpan.FromSeconds(10)));
             services.Replace(ServiceDescriptor.Singleton<ILoggerFactory>(provider => new SerilogLoggerFactory(
@@ -173,8 +268,23 @@ public sealed class LogPrivacyHost : WebApplicationFactory<Program>
 
     protected override void Dispose(bool disposing)
     {
-        if (disposing) _listener.Dispose();
+        if (disposing) _listener?.Dispose();
         base.Dispose(disposing);
+    }
+
+    private string PostgresDatabaseName => new NpgsqlConnectionStringBuilder(_postgresConnectionString).Database!;
+
+    private async Task ExecuteOnServerAsync(string sql)
+    {
+        var administrationConnectionString = new NpgsqlConnectionStringBuilder(_postgresConnectionString)
+        {
+            Database = "postgres",
+            Pooling = false
+        }.ConnectionString;
+        await using var connection = new NpgsqlConnection(administrationConnectionString);
+        await connection.OpenAsync();
+        await using var command = new NpgsqlCommand(sql, connection);
+        await command.ExecuteNonQueryAsync();
     }
 
     // The levels and enrichers of the shipped appsettings.json, with its sinks swapped for the in-memory one.
@@ -202,6 +312,7 @@ public sealed class LogPrivacyHost : WebApplicationFactory<Program>
     {
         var parts = new List<(string Part, string Text)>
         {
+            ("name", activity.OperationName),
             ("display name", activity.DisplayName),
             ("status description", activity.StatusDescription ?? string.Empty)
         };
@@ -212,18 +323,18 @@ public sealed class LogPrivacyHost : WebApplicationFactory<Program>
             parts.AddRange(activityEvent.Tags.Select(tag => ($"event {activityEvent.Name} tag {tag.Key}", TagText(tag.Value))));
         }
 
-        return new CapturedActivity(activity.Source.Name, activity.OperationName, activity.TraceId.ToString(), parts);
+        return new CapturedActivity(activity.Source.Name, activity.OperationName, activity.TraceId.ToString(),
+            activity.Status, parts);
     }
 
     private static string TagText(object? value) => value is IEnumerable values and not string
         ? string.Join(",", values.Cast<object?>())
         : Convert.ToString(value, CultureInfo.InvariantCulture) ?? string.Empty;
 
-    private sealed record CapturedActivity(
-        string Source,
-        string Operation,
-        string TraceId,
-        IReadOnlyList<(string Part, string Text)> Parts);
+    private sealed class CaptureProcessor(ConcurrentQueue<CapturedActivity> activities) : BaseProcessor<Activity>
+    {
+        public override void OnEnd(Activity data) => activities.Enqueue(Capture(data));
+    }
 
     private sealed class MemorySink(ConcurrentQueue<CapturedLog> logs) : ILogEventSink
     {

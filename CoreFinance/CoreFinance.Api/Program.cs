@@ -2,6 +2,7 @@ using System.Diagnostics;
 using CoreFinance.Api.Consumers;
 using CoreFinance.Api.Infrastructures.Modules;
 using CoreFinance.Api.Infrastructures.ServicesExtensions;
+using CoreFinance.Api.Infrastructures.Telemetry;
 using CoreFinance.Api.Middleware;
 using MassTransit;
 using Microsoft.EntityFrameworkCore;
@@ -125,6 +126,8 @@ builder.Services.AddOpenTelemetry()
         .AddSource("Npgsql")
         .AddHttpClientInstrumentation(options => { options.RecordException = false; })
         .AddSource(otelSettings.ServiceName)
+        // Processors run in registration order, so this one must stay before both exporters.
+        .AddProcessor(new SensitiveTraceDataProcessor())
         .AddOtlpExporter(otlpOptions =>
         {
             otlpOptions.Endpoint = new Uri(otelSettings.ExporterOtlpEndpoint);
