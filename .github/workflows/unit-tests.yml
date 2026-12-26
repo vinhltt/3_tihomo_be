@@ -25,3 +25,6 @@ jobs:
 
       - name: Run the unit lane
         run: bash verify-backend.sh --sdk-root "$(dirname "$(readlink -f "$(command -v dotnet)")")" --results-dir "$RUNNER_TEMP/verify-unit" --mode unit
+
+      - name: Check that core-finance logs and traces carry no submitted data
+        run: dotnet test CoreFinance/CoreFinance.Api.Tests/CoreFinance.Api.Tests.csproj --filter "Category=LogPrivacy" -- RunConfiguration.TreatNoTestsAsError=true
