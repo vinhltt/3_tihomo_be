@@ -19,7 +19,6 @@ public class CorrelationMiddleware(RequestDelegate next, ILogger<CorrelationMidd
         using (LogContext.PushProperty("TraceId", traceId))
         using (LogContext.PushProperty("RequestPath", context.Request.Path))
         using (LogContext.PushProperty("RequestMethod", context.Request.Method))
-        using (LogContext.PushProperty("UserAgent", context.Request.Headers.UserAgent.ToString()))
         {
             var stopwatch = Stopwatch.StartNew();
 
@@ -41,11 +40,15 @@ public class CorrelationMiddleware(RequestDelegate next, ILogger<CorrelationMidd
             catch (Exception ex)
             {
                 stopwatch.Stop();
-                logger.LogError(ex, "Request failed: {Method} {Path} - Duration: {ElapsedMs}ms - Error: {ErrorMessage}",
+                // Before the response starts the client gets 500, while Response.StatusCode still reads 200.
+                var statusCode = context.Response.HasStarted
+                    ? context.Response.StatusCode
+                    : StatusCodes.Status500InternalServerError;
+                logger.LogError(ex, "Request failed: {Method} {Path} - Status: {StatusCode} - Duration: {ElapsedMs}ms",
                     context.Request.Method,
                     context.Request.Path,
-                    stopwatch.ElapsedMilliseconds,
-                    ex.Message);
+                    statusCode,
+                    stopwatch.ElapsedMilliseconds);
                 throw;
             }
         }

@@ -41,10 +41,10 @@ public class TracingMiddleware
             // Set standard HTTP tags
             // Đặt các tags HTTP chuẩn
             activity.SetTag("http.method", context.Request.Method);
-            activity.SetTag("http.url", GetFullUrl(context.Request));
+            activity.SetTag("http.url", GetUrlWithoutQuery(context.Request));
             activity.SetTag("http.scheme", context.Request.Scheme);
             activity.SetTag("http.host", context.Request.Host.Value);
-            activity.SetTag("http.target", context.Request.Path + context.Request.QueryString);
+            activity.SetTag("http.target", context.Request.Path.ToString());
             activity.SetTag("http.user_agent", context.Request.Headers.UserAgent.ToString());
             
             // Set service information
@@ -101,19 +101,15 @@ public class TracingMiddleware
         {
             // Record exception in span
             // Ghi lại exception trong span
-            activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+            // Only the type and stack go on the span: an exception message can repeat submitted data.
+            activity?.SetStatus(ActivityStatusCode.Error);
             activity?.SetTag("error", true);
             activity?.SetTag("error.type", ex.GetType().FullName);
-            activity?.SetTag("error.message", ex.Message);
             
             if (!string.IsNullOrEmpty(ex.StackTrace))
             {
                 activity?.SetTag("error.stack", ex.StackTrace);
             }
-
-            // Record exception using OpenTelemetry
-            // Ghi lại exception bằng OpenTelemetry
-            activity?.AddException(ex);
 
             _logger.LogError(ex, "Unhandled exception occurred during request processing");
             
@@ -121,9 +117,9 @@ public class TracingMiddleware
         }
     }
 
-    private static string GetFullUrl(HttpRequest request)
+    private static string GetUrlWithoutQuery(HttpRequest request)
     {
-        return $"{request.Scheme}://{request.Host}{request.Path}{request.QueryString}";
+        return $"{request.Scheme}://{request.Host}{request.Path}";
     }
 
     private static string GetStatusDescription(int statusCode)

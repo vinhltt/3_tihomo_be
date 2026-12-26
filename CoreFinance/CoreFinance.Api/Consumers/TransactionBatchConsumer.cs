@@ -49,8 +49,8 @@ public class TransactionBatchConsumer(
         using (SerilogContext.LogContext.PushProperty("SourceService", "ExcelApi"))
         {
             logger.LogInformation(
-                "TransactionBatch received from ExcelApi - CorrelationId: {CorrelationId}, BatchId: {BatchId}, FileName: {FileName}, TransactionCount: {TransactionCount}, Source: {Source}, ReceivedAt: {ReceivedAt}",
-                message.CorrelationId, message.BatchId, message.FileName, message.TransactionCount, message.Source, startTime);
+                "TransactionBatch received from ExcelApi - CorrelationId: {CorrelationId}, BatchId: {BatchId}, TransactionCount: {TransactionCount}, ReceivedAt: {ReceivedAt}",
+                message.CorrelationId, message.BatchId, message.TransactionCount, startTime);
 
             try
             {
@@ -80,8 +80,8 @@ public class TransactionBatchConsumer(
 
                 if (result.FailedCount > 0)
                     logger.LogWarning(
-                        "Some transactions failed in batch processing - CorrelationId: {CorrelationId}, BatchId: {BatchId}, Errors: {@Errors}",
-                        message.CorrelationId, message.BatchId, result.Errors);
+                        "Some transactions failed in batch processing - CorrelationId: {CorrelationId}, BatchId: {BatchId}, FailedCount: {FailedCount}",
+                        message.CorrelationId, message.BatchId, result.FailedCount);
 
                 // Publish completion message back to distributed tracing
                 await PublishBatchCompletionMessage(message, result, context);
@@ -92,14 +92,13 @@ public class TransactionBatchConsumer(
                 
                 // Record exception in activity
                 // Ghi lại exception trong activity
-                activity?.SetStatus(ActivityStatusCode.Error, ex.Message);
+                activity?.SetStatus(ActivityStatusCode.Error);
                 activity?.SetTag("error", true);
                 activity?.SetTag("error.type", ex.GetType().FullName);
-                activity?.SetTag("error.message", ex.Message);
                 
                 logger.LogError(ex,
-                    "Critical error processing TransactionBatch - CorrelationId: {CorrelationId}, BatchId: {BatchId}, FileName: {FileName}, Duration: {DurationMs}ms, Error: {ErrorMessage}",
-                    message.CorrelationId, message.BatchId, message.FileName, duration.TotalMilliseconds, ex.Message);
+                    "Critical error processing TransactionBatch - CorrelationId: {CorrelationId}, BatchId: {BatchId}, Duration: {DurationMs}ms, ErrorType: {ErrorType}",
+                    message.CorrelationId, message.BatchId, duration.TotalMilliseconds, ex.GetType().FullName);
                 throw;
             }
         }
@@ -129,8 +128,8 @@ public class TransactionBatchConsumer(
                 processedCount++;
 
                 logger.LogTrace(
-                    "Transaction processed from ExcelApi - TransactionId: {TransactionId}, Description: {Description}, Amount: {Amount}, CorrelationId: {CorrelationId}, BatchId: {BatchId}",
-                    transaction.TransactionId, transaction.Description, transaction.Amount, message.CorrelationId, message.BatchId);
+                    "Transaction processed from ExcelApi - TransactionId: {TransactionId}, CorrelationId: {CorrelationId}, BatchId: {BatchId}",
+                    transaction.TransactionId, message.CorrelationId, message.BatchId);
             }
             catch (Exception ex)
             {
@@ -139,8 +138,8 @@ public class TransactionBatchConsumer(
                 errors.Add(error);
 
                 logger.LogError(ex,
-                    "Transaction processing failed from ExcelApi - TransactionId: {TransactionId}, Description: {Description}, CorrelationId: {CorrelationId}, BatchId: {BatchId}, Error: {ErrorMessage}",
-                    transaction.TransactionId, transaction.Description, message.CorrelationId, message.BatchId, ex.Message);
+                    "Transaction processing failed from ExcelApi - TransactionId: {TransactionId}, CorrelationId: {CorrelationId}, BatchId: {BatchId}, ErrorType: {ErrorType}",
+                    transaction.TransactionId, message.CorrelationId, message.BatchId, ex.GetType().FullName);
             }
         }
 
@@ -173,8 +172,8 @@ public class TransactionBatchConsumer(
 
         // Log successful processing with rich context
         logger.LogDebug(
-            "Successfully validated and processed transaction from ExcelApi - TransactionId: {TransactionId}, Description: {Description}, Amount: {Amount}, Category: {Category}, Source: ExcelApi, CorrelationId: {CorrelationId}",
-            transaction.TransactionId, transaction.Description, transaction.Amount, transaction.Category, batchMessage.CorrelationId);
+            "Successfully validated and processed transaction from ExcelApi - TransactionId: {TransactionId}, Source: ExcelApi, CorrelationId: {CorrelationId}",
+            transaction.TransactionId, batchMessage.CorrelationId);
 
         // In real implementation, this would:
         // 1. Save transaction to CoreFinance database

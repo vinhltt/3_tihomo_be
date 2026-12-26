@@ -1,6 +1,5 @@
 using System.Diagnostics;
 using CoreFinance.Api.Consumers;
-using CoreFinance.Api.Infrastructures.Middlewares;
 using CoreFinance.Api.Infrastructures.Modules;
 using CoreFinance.Api.Infrastructures.ServicesExtensions;
 using CoreFinance.Api.Middleware;
@@ -118,12 +117,13 @@ builder.Services.AddOpenTelemetry()
         .SetSampler(new TraceIdRatioBasedSampler(otelSettings.GetSamplingRatio()))
         .AddAspNetCoreInstrumentation(options =>
         {
-            options.RecordException = true;
+            // Exception events would copy the exception message onto the span.
+            options.RecordException = false;
             options.Filter = httpContext => !httpContext.Request.Path.StartsWithSegments("/health");
         })
         // Npgsql 10 emits native ActivitySource spans; replaces beta EF Core instrumentation
         .AddSource("Npgsql")
-        .AddHttpClientInstrumentation(options => { options.RecordException = true; })
+        .AddHttpClientInstrumentation(options => { options.RecordException = false; })
         .AddSource(otelSettings.ServiceName)
         .AddOtlpExporter(otlpOptions =>
         {
@@ -153,9 +153,6 @@ var app = builder.Build();
 // ✅ Add CorrelationMiddleware for correlation ID tracking and structured logging
 // Thêm CorrelationMiddleware cho correlation ID tracking và structured logging
 app.UseMiddleware<CorrelationMiddleware>();
-
-// Add the performance logging middleware early in the pipeline
-app.UseMiddleware<PerformanceLoggingMiddleware>();
 
 // ✅ Add TracingMiddleware for distributed tracing
 // Thêm TracingMiddleware cho distributed tracing

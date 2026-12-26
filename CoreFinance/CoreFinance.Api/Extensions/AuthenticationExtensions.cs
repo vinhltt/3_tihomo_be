@@ -80,8 +80,7 @@ public static class AuthenticationExtensions
                     OnTokenValidated = context =>
                     {
                         var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<JwtBearerEvents>>();
-                        logger.LogInformation("JWT token validated successfully for user: {User}",
-                            context.Principal?.Identity?.Name ?? "Unknown");
+                        logger.LogInformation("JWT token validated successfully");
                         return Task.CompletedTask;
                     },
                     OnChallenge = context =>

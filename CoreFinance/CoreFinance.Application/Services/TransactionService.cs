@@ -223,8 +223,7 @@ public class TransactionService(
             // Calculate new balance: previous balance + revenue - spent
             var calculatedBalance = previousTransaction.Balance + revenueAmount - spentAmount;
 
-            logger.LogInformation("Balance calculated for account {AccountId}: {Balance}", accountId,
-                calculatedBalance);
+            logger.LogInformation("Balance calculated for account {AccountId}", accountId);
             return calculatedBalance;
         }
         catch (Exception ex)
