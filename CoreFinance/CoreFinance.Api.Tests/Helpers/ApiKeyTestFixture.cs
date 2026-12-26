@@ -33,11 +33,11 @@ public static class TestJwt
         Environment.SetEnvironmentVariable("JwtSettings__Audience", Audience);
     }
 
-    public static AuthenticationHeaderValue Bearer(Guid userId)
+    public static AuthenticationHeaderValue Bearer(Guid userId, params Claim[] additionalClaims)
     {
         var token = new JwtSecurityTokenHandler().CreateEncodedJwt(new SecurityTokenDescriptor
         {
-            Subject = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString())]),
+            Subject = new ClaimsIdentity([new Claim(ClaimTypes.NameIdentifier, userId.ToString()), .. additionalClaims]),
             Issuer = Issuer,
             Audience = Audience,
             Expires = DateTime.UtcNow.AddMinutes(30),
