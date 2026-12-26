@@ -1,5 +1,6 @@
 # Unit gate: runs the infrastructure-free unit lane of verify-backend.sh (the same command developers run locally)
 # on every pull request. No database, no broker and no secret: Characterization cases are filtered out by unit-tests.runsettings.
+# A second step runs the core-finance log and trace privacy tests (Category=LogPrivacy); run the same dotnet test command locally.
 name: unit-tests
 
 on:
@@ -25,3 +26,8 @@ jobs:
 
       - name: Run the unit lane
         run: bash verify-backend.sh --sdk-root "$(dirname "$(readlink -f "$(command -v dotnet)")")" --results-dir "$RUNNER_TEMP/verify-unit" --mode unit
+
+      - name: Check that core-finance logs and traces carry no submitted data
+        env:
+          DOTNET_USE_POLLING_FILE_WATCHER: 1 # hosting the API in tests exceeds the inotify limit; verify-backend.sh sets it too
+        run: dotnet test CoreFinance/CoreFinance.Api.Tests/CoreFinance.Api.Tests.csproj --filter "Category=LogPrivacy" -- RunConfiguration.TreatNoTestsAsError=true

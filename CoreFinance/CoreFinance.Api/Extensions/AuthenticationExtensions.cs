@@ -2,6 +2,7 @@ using System.Text;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.IdentityModel.Tokens;
 using CoreFinance.Api.Configuration;
+using CoreFinance.Api.Middleware;
 
 namespace CoreFinance.Api.Extensions;
 
@@ -74,20 +75,22 @@ public static class AuthenticationExtensions
                     OnAuthenticationFailed = context =>
                     {
                         var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<JwtBearerEvents>>();
-                        logger.LogError(context.Exception, "JWT authentication failed");
+                        // A token validation message can repeat claim, audience or issuer values.
+                        logger.LogError("JWT authentication failed - ErrorType: {ErrorType} - StackTrace: {StackTrace}",
+                            context.Exception.GetErrorType(), context.Exception.StackTrace);
                         return Task.CompletedTask;
                     },
                     OnTokenValidated = context =>
                     {
                         var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<JwtBearerEvents>>();
-                        logger.LogInformation("JWT token validated successfully for user: {User}",
-                            context.Principal?.Identity?.Name ?? "Unknown");
+                        logger.LogInformation("JWT token validated successfully");
                         return Task.CompletedTask;
                     },
                     OnChallenge = context =>
                     {
                         var logger = context.HttpContext.RequestServices.GetRequiredService<ILogger<JwtBearerEvents>>();
-                        logger.LogInformation("JWT authentication challenge triggered: {Error}", context.Error);
+                        logger.LogInformation("JWT authentication challenge triggered - ErrorType: {ErrorType}",
+                            context.AuthenticateFailure?.GetErrorType());
                         return Task.CompletedTask;
                     }
                 };

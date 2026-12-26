@@ -1,4 +1,5 @@
 using CoreFinance.Api.Controllers;
+using CoreFinance.Api.Middleware;
 using CoreFinance.Application.DTOs.ExpectedTransaction;
 using CoreFinance.Domain.Constants;
 using FluentValidation;
@@ -72,7 +73,9 @@ public sealed class ExpectedTransactionActionFilter(ILogger<ExpectedTransactionC
                 return Error(httpContext.User.Identities.Any(i => i.IsAuthenticated) ? StatusCodes.Status403Forbidden : StatusCodes.Status401Unauthorized,
                     CoreFinanceErrorCodes.Unauthorized, CoreFinanceMessages.AuthenticatedOwnerRequired);
             default:
-                logger.LogError(exception, "Expected transaction request failed");
+                // EF puts filter values into the message of a query it cannot translate.
+                logger.LogError("Expected transaction request failed - ErrorType: {ErrorType} - StackTrace: {StackTrace}",
+                    exception.GetErrorType(), exception.StackTrace);
                 return Error(StatusCodes.Status500InternalServerError, CoreFinanceErrorCodes.PersistenceError, CoreFinanceMessages.OperationCouldNotBeCompleted);
         }
     }

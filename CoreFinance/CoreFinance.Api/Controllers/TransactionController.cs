@@ -1,4 +1,5 @@
 using CoreFinance.Api.Controllers.Base;
+using CoreFinance.Api.Middleware;
 using CoreFinance.Application.DTOs.Transaction;
 using CoreFinance.Application.Exceptions;
 using CoreFinance.Application.Interfaces;
@@ -66,7 +67,9 @@ public class TransactionController(
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "An error occurred while updating the entity with ID {Id}", id);
+            Logger.LogError(
+                "An error occurred while updating the entity with ID {Id} - ErrorType: {ErrorType} - StackTrace: {StackTrace}",
+                id, ex.GetErrorType(), ex.StackTrace);
             return StatusCode(StatusCodes.Status500InternalServerError);
         }
     }

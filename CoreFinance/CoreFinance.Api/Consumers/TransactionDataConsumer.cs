@@ -1,3 +1,4 @@
+using CoreFinance.Api.Middleware;
 using CoreFinance.Contracts.Messages;
 using MassTransit;
 using SerilogContext = Serilog.Context;
@@ -22,13 +23,12 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
 
         // Add correlation context for all logs in this consumer
         using (SerilogContext.LogContext.PushProperty("CorrelationId", message.CorrelationId))
-        using (SerilogContext.LogContext.PushProperty("FileName", message.FileName))
         using (SerilogContext.LogContext.PushProperty("MessageType", nameof(UploadTransactionDataMessage)))
         using (SerilogContext.LogContext.PushProperty("ConsumerType", nameof(TransactionDataConsumer)))
         {
             logger.LogInformation(
-                "Message received - CorrelationId: {CorrelationId}, FileName: {FileName}, TransactionCount: {Count}, UploadedAt: {UploadedAt}, ReceivedAt: {ReceivedAt}",
-                message.CorrelationId, message.FileName, message.TransactionData.Count, message.UploadedAt, startTime);
+                "Message received - CorrelationId: {CorrelationId}, TransactionCount: {Count}, ReceivedAt: {ReceivedAt}",
+                message.CorrelationId, message.TransactionData.Count, startTime);
 
             try
             {
@@ -41,15 +41,15 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
                     message.CorrelationId, result.ProcessedCount, result.FailedCount, duration.TotalMilliseconds);
                 if (result.FailedCount > 0)
                     logger.LogWarning(
-                        "Some transactions failed processing - CorrelationId: {CorrelationId}, Errors: {@Errors}",
-                        message.CorrelationId, result.Errors);
+                        "Some transactions failed processing - CorrelationId: {CorrelationId}, FailedCount: {FailedCount}",
+                        message.CorrelationId, result.FailedCount);
             }
             catch (Exception ex)
             {
                 var duration = DateTime.UtcNow - startTime;
-                logger.LogError(ex,
-                    "Critical error processing message - CorrelationId: {CorrelationId}, FileName: {FileName}, Duration: {DurationMs}ms, Error: {ErrorMessage}",
-                    message.CorrelationId, message.FileName, duration.TotalMilliseconds, ex.Message);
+                logger.LogError(
+                    "Critical error processing message - CorrelationId: {CorrelationId}, Duration: {DurationMs}ms, ErrorType: {ErrorType}, StackTrace: {StackTrace}",
+                    message.CorrelationId, duration.TotalMilliseconds, ex.GetErrorType(), ex.StackTrace);
                 throw;
             }
         }
@@ -68,7 +68,11 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
         logger.LogDebug("Starting batch processing - CorrelationId: {CorrelationId}, BatchSize: {BatchSize}",
             message.CorrelationId, message.TransactionData.Count);
 
+        // Logs identify a row by its 1-based position, never by its content.
+        var rowNumber = 0;
         foreach (var transactionRow in message.TransactionData)
+        {
+            rowNumber++;
             try
             {
                 // Stub processing logic - validate and process transaction
@@ -76,9 +80,8 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
                 processedCount++;
 
                 logger.LogTrace(
-                    "Transaction processed - Description: {Description}, Amount: {Amount}, Date: {Date}, CorrelationId: {CorrelationId}",
-                    transactionRow.Description, transactionRow.Amount, transactionRow.TransactionDate,
-                    message.CorrelationId);
+                    "Transaction processed - RowNumber: {RowNumber}, CorrelationId: {CorrelationId}",
+                    rowNumber, message.CorrelationId);
             }
             catch (Exception ex)
             {
@@ -86,10 +89,11 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
                 var error = $"Failed to process transaction {transactionRow.Description}: {ex.Message}";
                 errors.Add(error);
 
-                logger.LogError(ex,
-                    "Transaction processing failed - Description: {Description}, CorrelationId: {CorrelationId}, Error: {ErrorMessage}",
-                    transactionRow.Description, message.CorrelationId, ex.Message);
+                logger.LogError(
+                    "Transaction processing failed - RowNumber: {RowNumber}, CorrelationId: {CorrelationId}, ErrorType: {ErrorType}, StackTrace: {StackTrace}",
+                    rowNumber, message.CorrelationId, ex.GetErrorType(), ex.StackTrace);
             }
+        }
 
         // Send response message
         var responseMessage = new TransactionProcessedMessage
@@ -133,8 +137,8 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
         // 10ms simulated processing time
         // Log successful processing
         logger.LogDebug(
-            "Successfully validated and processed transaction {Description} with amount {Amount} for correlation ID {CorrelationId}",
-            row.Description, row.Amount, correlationId); // In real implementation, this would:
+            "Successfully validated and processed transaction for correlation ID {CorrelationId}",
+            correlationId); // In real implementation, this would:
         // 1. Save transaction to database
         // 2. Update account balances
         // 3. Apply business rules

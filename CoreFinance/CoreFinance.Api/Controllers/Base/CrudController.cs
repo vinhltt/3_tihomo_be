@@ -3,6 +3,7 @@ using Shared.EntityFramework.DTOs;
 using Microsoft.AspNetCore.Mvc;
 using Shared.EntityFramework.BaseEfModels;
 using CoreFinance.Api.Extensions;
+using CoreFinance.Api.Middleware;
 using CoreFinance.Application.Interfaces;
 using FluentValidation;
 
@@ -38,25 +39,9 @@ public abstract class CrudController<TEntity, TCreateRequest, TUpdateRequest,
         if (null == request)
             return BadRequest();
 
-        // Debug: Log the incoming request
-        Logger.LogWarning("DEBUG: Incoming request type: {RequestType}", request.GetType().Name);
-        Logger.LogWarning("DEBUG: Request content: {RequestContent}", System.Text.Json.JsonSerializer.Serialize(request));
-        
         // Extract UserId from JWT claims and set it in the request if it supports IUserRequest
         if (request is IUserRequest userRequest)
         {
-            Logger.LogWarning("DEBUG: User.Identity.IsAuthenticated = {IsAuthenticated}", User.Identity?.IsAuthenticated);
-            Logger.LogWarning("DEBUG: User.Identity.Name = {Name}", User.Identity?.Name);
-            Logger.LogWarning("DEBUG: User.Claims.Count = {ClaimsCount}", User.Claims.Count());
-            
-            // Debug: Log all available claims
-            Logger.LogWarning("=== All JWT Claims ===");
-            foreach (var claim in User.Claims)
-            {
-                Logger.LogWarning("Claim Type: '{ClaimType}', Value: '{ClaimValue}'", claim.Type, claim.Value);
-            }
-            Logger.LogWarning("=== End JWT Claims ===");
-
             var userId = User.GetUserId();
             if (userId.HasValue)
             {
@@ -115,7 +100,9 @@ public abstract class CrudController<TEntity, TCreateRequest, TUpdateRequest,
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "An error occurred while updating the entity with ID {Id}", id);
+            Logger.LogError(
+                "An error occurred while updating the entity with ID {Id} - ErrorType: {ErrorType} - StackTrace: {StackTrace}",
+                id, ex.GetErrorType(), ex.StackTrace);
             return StatusCode(StatusCodes.Status500InternalServerError);
         }
     }
