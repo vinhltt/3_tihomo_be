@@ -1,16 +1,24 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Reflection;
+using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
+using System.Text;
 using CoreFinance.Api.Consumers;
+using CoreFinance.Api.Controllers;
 using CoreFinance.Api.Middleware;
 using CoreFinance.Api.Tests.Helpers;
 using CoreFinance.Application.Interfaces;
 using CoreFinance.Contracts.Messages;
 using FluentAssertions.Execution;
+using MassTransit;
 using MassTransit.Testing;
+using Microsoft.AspNetCore.Authentication.JwtBearer;
+using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using Microsoft.IdentityModel.Tokens;
 using Serilog.Events;
+using Shared.Contracts.Exceptions;
 
 namespace CoreFinance.Api.Tests.Integration;
 
@@ -260,10 +268,26 @@ public class LogPrivacyTests
             AccountForm("Unknown account", "none", accountId), HttpStatusCode.InternalServerError);
 
         AssertRequestSummary(host, traceId, "PUT", $"/api/Account/{accountId}", HttpStatusCode.InternalServerError);
-        host.Logs.Any(log => log.Property("TraceId") == traceId && log.Exception != null
-                                                              && log.Exception.Contains("EntityNotFoundException")
-                                                              && log.Exception.Contains("   at "))
-            .Should().BeTrue("the error type and stack trace must be found by the same trace id");
+        var errorLog = SingleErrorLog<AccountController>(host);
+        errorLog.Property("TraceId").Should().Be(traceId, "the error must be found by the same trace id");
+        AssertErrorDetail(errorLog, typeof(EntityNotFoundException));
+    }
+
+    /// <summary>
+    ///     (EN) The transaction update action, which replaces the base one, also logs error type and stack trace only.<br />
+    ///     (VI) Action sửa giao dịch, thay cho action cơ sở, cũng chỉ log loại lỗi và stack trace.
+    /// </summary>
+    [Fact]
+    public async Task FailedTransactionUpdate_ShouldLogErrorTypeAndStackOnly()
+    {
+        await using var host = new LogPrivacyHost();
+        var transactionId = Guid.CreateVersion7();
+
+        await SendAsync(host, HttpMethod.Put, $"/api/Transaction/{transactionId}",
+            TransactionForm(Guid.CreateVersion7(), "Unknown transaction", "none", transactionId),
+            HttpStatusCode.InternalServerError);
+
+        AssertErrorDetail(SingleErrorLog<TransactionController>(host), typeof(EntityNotFoundException));
     }
 
     /// <summary>
@@ -285,8 +309,7 @@ public class LogPrivacyTests
             .Should().BeEmpty("a failed row must be traceable from the log alone");
         row.Property("BatchId").Should().Be(batch.Message.BatchId.ToString());
         row.Property("TransactionId").Should().Be(batch.Message.Transactions[1].TransactionId.ToString());
-        row.Property("ErrorType").Should().Contain(nameof(ArgumentException));
-        (row.Exception != null).Should().BeTrue("the exception keeps the stack trace");
+        AssertErrorDetail(row, typeof(ArgumentException));
     }
 
     /// <summary>
@@ -306,30 +329,23 @@ public class LogPrivacyTests
             .Where(name => failedRows.Any(row => row.Property(name) == null))
             .Should().BeEmpty("a failed row must be traceable from the log alone");
         failedRows.Select(row => row.Property("RowNumber")).Should().BeEquivalentTo("2", "3");
-        failedRows.Should().OnlyContain(row => row.Property("ErrorType")!.Contains(nameof(ArgumentException))
-                                               && row.Exception != null);
+        failedRows.ForEach(row => AssertErrorDetail(row, typeof(ArgumentException)));
     }
 
     /// <summary>
-    ///     (EN) An unhandled exception is logged by both middlewares, with method, path, status 500 and duration, and typed on
-    ///     the trace, while its message stays out of log messages, log properties and all trace data. Only the two middleware
-    ///     logs may keep it in the exception.<br />
-    ///     (VI) Exception không được xử lý được cả hai middleware ghi log, kèm method, path, status 500 và thời gian xử lý,
-    ///     và gắn loại lỗi trên trace, còn message của nó không nằm trong message, property của log hay dữ liệu trace. Chỉ hai
-    ///     log của middleware được giữ nó trong exception.
+    ///     (EN) An unhandled exception is logged by both middlewares with its error types, inner one included, and stack trace
+    ///     but without the exception object, and is typed on the trace; neither message reaches any log or trace.<br />
+    ///     (VI) Exception không được xử lý được cả hai middleware ghi log kèm loại lỗi, gồm cả inner, và stack trace nhưng
+    ///     không kèm đối tượng exception, và gắn loại lỗi trên trace; không message nào xuất hiện trong log hay trace.
     /// </summary>
     [Fact]
     public async Task UnhandledException_ShouldNotCopyItsMessageIntoLogsOrTraces()
     {
         var marker = Marker();
+        var innerMarker = Marker();
         // GET selections has no try/catch of its own, so the exception reaches both middlewares.
-        await using var host = new LogPrivacyHost(services => services.Replace(ServiceDescriptor.Scoped<IAccountService>(
-            _ =>
-            {
-                var service = DispatchProxy.Create<IAccountService, ThrowingAccountService>();
-                ((ThrowingAccountService)(object)service).Message = marker;
-                return service;
-            })));
+        await using var host = HostWithAccountSelections(_ => () =>
+            throw new InvalidOperationException(marker, new TimeoutException(innerMarker)));
         using var client = host.CreateClient();
         client.DefaultRequestHeaders.Authorization = TestJwt.Bearer(_userId);
 
@@ -341,14 +357,10 @@ public class LogPrivacyTests
         await host.WaitForRequestTraceAsync(traceId);
         var tracingLog = SingleErrorLog<TracingMiddleware>(host);
         tracingLog.Property("TraceId").Should().Be(traceId);
-        new[] { correlationLog, tracingLog }.Should().OnlyContain(
-            log => log.Exception != null && log.Exception.Contains(nameof(InvalidOperationException)),
-            "both logs keep the exception object for its type and stack");
         host.ActivityTag(traceId, "GET /api/Account/selections", "error.type")
             .Should().Be(typeof(InvalidOperationException).FullName);
 
-        var leaks = host.FindLeaks(log => log == correlationLog || log == tracingLog, ("exception message", marker));
-        // One scope, so a failure reports the missing request fields and the leaks together.
+        // One scope, so a failure reports the missing fields and the leaks together.
         using (new AssertionScope())
         {
             correlationLog.Property("Method").Should().Be("GET");
@@ -356,21 +368,401 @@ public class LogPrivacyTests
             correlationLog.Property("StatusCode").Should().Be("500",
                 "a request that fails before the response starts is still traceable by status");
             correlationLog.Property("ElapsedMs").Should().NotBeNull();
-            (leaks.Count == 0).Should().BeTrue("an exception message must not be copied into logs or traces:\n{0}",
-                string.Join("\n", leaks));
+            AssertErrorDetail(correlationLog, typeof(InvalidOperationException), typeof(TimeoutException));
+            AssertErrorDetail(tracingLog, typeof(InvalidOperationException), typeof(TimeoutException));
+            AssertNoLeaks(host, ("exception message", marker), ("inner exception message", innerMarker));
         }
     }
 
     /// <summary>
-    ///     (EN) Stands in for the account service and fails every call with the given message.<br />
-    ///     (VI) Thay cho account service và làm mọi lời gọi lỗi với message cho trước.
+    ///     (EN) A filter value that is not a valid account type or balance reaches the exception message, but no log or
+    ///     trace; both middlewares log the error type and stack trace.<br />
+    ///     (VI) Giá trị filter không phải loại account hay số dư hợp lệ đi vào message của exception nhưng không vào log
+    ///     hay trace; cả hai middleware ghi loại lỗi và stack trace.
     /// </summary>
-    public class ThrowingAccountService : DispatchProxy
+    [Theory]
+    [InlineData(nameof(AccountViewModel.Type), typeof(ArgumentException))]
+    [InlineData(nameof(AccountViewModel.InitialBalance), typeof(FormatException))]
+    public async Task InvalidFilterValue_ShouldNotBeLoggedOrTraced(string attributeName, Type errorType)
     {
-        public string Message { get; set; } = string.Empty;
+        await using var host = new LogPrivacyHost();
+        var marker = Marker();
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = TestJwt.Bearer(_userId);
+        var body = new
+        {
+            filter = new
+            {
+                logicalOperator = (int)FilterLogicalOperator.And,
+                details = new[] { new { attributeName, value = marker, filterType = (int)FilterType.Equal } }
+            }
+        };
 
-        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) =>
-            throw new InvalidOperationException(Message);
+        var request = () => client.PostAsJsonAsync("/api/Account/filter", body);
+
+        var thrown = (await request.Should().ThrowAsync<Exception>()).Which;
+        thrown.Should().BeOfType(errorType);
+        thrown.Message.Should().Contain(marker, "otherwise the leak check proves nothing");
+        var correlationLog = SingleErrorLog<CorrelationMiddleware>(host);
+        await host.WaitForRequestTraceAsync(correlationLog.Property("TraceId")!);
+        var tracingLog = SingleErrorLog<TracingMiddleware>(host);
+        using (new AssertionScope())
+        {
+            AssertErrorDetail(correlationLog, errorType);
+            AssertErrorDetail(tracingLog, errorType);
+            AssertNoLeaks(host, ("filter value", marker));
+        }
+    }
+
+    /// <summary>
+    ///     (EN) An unmapped exception from an expected-transaction action, whose message can hold a submitted filter value,
+    ///     gets 500 and is logged with error type and stack trace only.<br />
+    ///     (VI) Exception chưa được ánh xạ của action giao dịch dự kiến, message có thể chứa giá trị filter đã gửi, trả 500
+    ///     và chỉ được log loại lỗi và stack trace.
+    /// </summary>
+    [Fact]
+    public async Task UnmappedExpectedActionException_ShouldNotCopyItsMessageIntoLogsOrTraces()
+    {
+        var marker = Marker();
+        // EF puts filter constants into its "could not be translated" message, which InMemory does not reproduce.
+        await using var host = new LogPrivacyHost(services =>
+            services.Replace(ServiceDescriptor.Scoped<IExpectedTransactionService>(_ =>
+            {
+                var service = DispatchProxy.Create<IExpectedTransactionService, StubAccountService>();
+                ((StubAccountService)(object)service).Handler = () => throw new InvalidOperationException(marker);
+                return service;
+            })));
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = TestJwt.Bearer(_userId);
+
+        using var response = await client.PostAsJsonAsync("/api/ExpectedTransaction/filter", new { });
+
+        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError);
+        await host.WaitForRequestTraceAsync(response.Headers.GetValues("X-Trace-ID").Single());
+        var errorLog = SingleErrorLog<ExpectedTransactionController>(host);
+        using (new AssertionScope())
+        {
+            AssertErrorDetail(errorLog, typeof(InvalidOperationException));
+            AssertNoLeaks(host, ("exception message", marker));
+        }
+    }
+
+    /// <summary>
+    ///     (EN) An expired, wrong audience, wrong issuer or malformed token gets 401; its claims, marker audience or issuer
+    ///     and token text stay out of logs and traces, and the failure is logged with error type and stack trace only.<br />
+    ///     (VI) Token hết hạn, sai audience, sai issuer hoặc sai định dạng nhận 401; claim, audience hay issuer đánh dấu và
+    ///     nội dung token không vào log và trace, còn lỗi xác thực được log chỉ với loại lỗi và stack trace.
+    /// </summary>
+    [Theory]
+    [InlineData(RejectedToken.Expired, typeof(SecurityTokenExpiredException))]
+    [InlineData(RejectedToken.WrongAudience, typeof(SecurityTokenInvalidAudienceException))]
+    [InlineData(RejectedToken.WrongIssuer, typeof(SecurityTokenInvalidIssuerException))]
+    [InlineData(RejectedToken.Malformed, typeof(SecurityTokenMalformedException))]
+    public async Task RejectedToken_ShouldNotLogOrTraceTokenOrClaims(RejectedToken kind, Type errorType)
+    {
+        await using var host = new LogPrivacyHost();
+        var userName = Marker();
+        var email = $"{Marker()}@example.test";
+        var foreignName = Marker();
+        var configuration = host.Services.GetRequiredService<IConfiguration>();
+        var now = DateTime.UtcNow;
+        var expires = kind == RejectedToken.Expired ? now.AddMinutes(-30) : now.AddMinutes(30);
+        var token = new JwtSecurityTokenHandler().CreateEncodedJwt(new SecurityTokenDescriptor
+        {
+            Subject = new ClaimsIdentity([
+                new Claim(ClaimTypes.NameIdentifier, _userId.ToString()), new Claim(ClaimTypes.Name, userName),
+                new Claim(ClaimTypes.Email, email)
+            ]),
+            Issuer = kind == RejectedToken.WrongIssuer ? foreignName : configuration["JwtSettings:Issuer"],
+            Audience = kind == RejectedToken.WrongAudience ? foreignName : configuration["JwtSettings:Audience"],
+            IssuedAt = now.AddHours(-1),
+            NotBefore = now.AddHours(-1),
+            Expires = expires,
+            SigningCredentials = new SigningCredentials(
+                new SymmetricSecurityKey(Encoding.UTF8.GetBytes(configuration["JwtSettings:SecretKey"]!)),
+                SecurityAlgorithms.HmacSha256)
+        });
+        // Without its signature part the token is no longer a compact JWS.
+        if (kind == RejectedToken.Malformed) token = token[..token.LastIndexOf('.')];
+
+        var traceId = await SendAsync(host, HttpMethod.Get, $"/api/ExpectedTransaction/{Guid.CreateVersion7()}", null,
+            HttpStatusCode.Unauthorized, new AuthenticationHeaderValue("Bearer", token));
+
+        AssertRequestLogged(host, traceId, HttpStatusCode.Unauthorized);
+        var authenticationLogs = host.Logs.Where(log => log.Property("TraceId") == traceId
+                && log.Property("SourceContext") == typeof(JwtBearerEvents).FullName)
+            .ToList();
+        authenticationLogs.Count(log => log.Template.Contains("challenge", StringComparison.OrdinalIgnoreCase))
+            .Should().Be(1, "the challenge handler must run, or the leak check proves nothing about it");
+        var failureLog = SingleErrorLog<JwtBearerEvents>(host);
+        using (new AssertionScope())
+        {
+            AssertErrorDetail(failureLog, errorType);
+            authenticationLogs.All(log => log.Exception == null)
+                .Should().BeTrue("no authentication log may carry the exception object");
+            AssertNoLeaks(host, ("name claim", userName), ("email claim", email),
+                ("marker audience or issuer", foreignName), ("token", token), ("token payload", token.Split('.')[1]));
+        }
+    }
+
+    /// <summary>
+    ///     (EN) A request aborted by the client is logged at Information with status 499, not as an error.<br />
+    ///     (VI) Request bị client hủy được log mức Information với status 499, không phải lỗi.
+    /// </summary>
+    [Fact]
+    public async Task AbortedRequest_ShouldBeLoggedAsInformationWithStatus499()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var host = HostWithAccountSelections(provider =>
+        {
+            var aborted = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!.RequestAborted;
+
+            async Task<List<AccountSelectionViewModel>?> WaitForAbortAsync()
+            {
+                entered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, aborted);
+                return null;
+            }
+
+            return WaitForAbortAsync;
+        });
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = TestJwt.Bearer(_userId);
+        using var abort = new CancellationTokenSource();
+
+        var pending = client.GetAsync("/api/Account/selections", abort.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await abort.CancelAsync();
+
+        var response = async () => await pending;
+        await response.Should().ThrowAsync<OperationCanceledException>();
+        var summary = await host.WaitForLogAsync(log =>
+            log.Property("SourceContext") == typeof(CorrelationMiddleware).FullName
+            && log.Property("StatusCode") != null);
+        using (new AssertionScope())
+        {
+            summary.Level.Should().Be(LogEventLevel.Information);
+            summary.Property("StatusCode").Should().Be("499");
+            summary.Property("Method").Should().Be("GET");
+            summary.Property("Path").Should().Be("/api/Account/selections");
+            summary.Property("ElapsedMs").Should().NotBeNull();
+        }
+    }
+
+    /// <summary>
+    ///     (EN) A request that fails for its own reason stays an error with status 500 in both middlewares, even when the
+    ///     client has already left.<br />
+    ///     (VI) Request bị lỗi vì lý do riêng vẫn là lỗi với status 500 ở cả hai middleware, kể cả khi client đã rời đi.
+    /// </summary>
+    [Fact]
+    public async Task FailureAfterClientAbort_ShouldStayServerError()
+    {
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        await using var host = HostWithAccountSelections(provider =>
+        {
+            var aborted = provider.GetRequiredService<IHttpContextAccessor>().HttpContext!.RequestAborted;
+
+            async Task<List<AccountSelectionViewModel>?> FailAfterAbortAsync()
+            {
+                entered.TrySetResult();
+                await Task.Delay(Timeout.Infinite, aborted).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
+                throw new InvalidOperationException();
+            }
+
+            return FailAfterAbortAsync;
+        });
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = TestJwt.Bearer(_userId);
+        using var abort = new CancellationTokenSource();
+
+        var pending = client.GetAsync("/api/Account/selections", abort.Token);
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(10));
+        await abort.CancelAsync();
+
+        // The test server hands either the cancellation or the server exception to the client.
+        var response = async () => await pending;
+        await response.Should().ThrowAsync<Exception>();
+        // The correlation line is written last, so the tracing line is there as well.
+        await host.WaitForLogAsync(log => log.Property("SourceContext") == typeof(CorrelationMiddleware).FullName
+                                          && log.Property("StatusCode") != null);
+        var correlationLog = SingleErrorLog<CorrelationMiddleware>(host);
+        correlationLog.Property("StatusCode").Should().Be("500");
+        AssertErrorDetail(correlationLog, typeof(InvalidOperationException));
+        AssertErrorDetail(SingleErrorLog<TracingMiddleware>(host), typeof(InvalidOperationException));
+    }
+
+    /// <summary>
+    ///     (EN) A cancellation that the client did not cause is still logged as an error with status 500.<br />
+    ///     (VI) Lỗi hủy không do client gây ra vẫn được log là lỗi với status 500.
+    /// </summary>
+    [Fact]
+    public async Task CancellationWithoutClientAbort_ShouldStayServerError()
+    {
+        await using var host = HostWithAccountSelections(_ => () => throw new TaskCanceledException());
+        using var client = host.CreateClient();
+        client.DefaultRequestHeaders.Authorization = TestJwt.Bearer(_userId);
+
+        var request = () => client.GetAsync("/api/Account/selections");
+
+        await request.Should().ThrowAsync<OperationCanceledException>();
+        SingleErrorLog<CorrelationMiddleware>(host).Property("StatusCode").Should().Be("500");
+    }
+
+    /// <summary>
+    ///     (EN) When publishing the batch result fails, the batch consumer logs error type and stack trace without the
+    ///     exception object or its message.<br />
+    ///     (VI) Khi publish kết quả lô bị lỗi, batch consumer log loại lỗi và stack trace, không kèm đối tượng exception
+    ///     hay message.
+    /// </summary>
+    [Fact]
+    public async Task TransactionBatchImport_PublishFailure_ShouldLogErrorTypeAndStackOnly()
+    {
+        await using var host = new LogPrivacyHost();
+        var message = new TransactionBatchInitiated
+        {
+            BatchId = Guid.CreateVersion7(), CorrelationId = Guid.CreateVersion7(), OccurredAt = DateTime.UtcNow,
+            TransactionCount = 1, FileName = "batch.xlsx",
+            Transactions =
+            [
+                new TransactionData
+                {
+                    TransactionId = Guid.CreateVersion7(), TransactionDate = RowDate, Description = "row", Amount = 1
+                }
+            ]
+        };
+
+        await AssertPublishFailureLogAsync<TransactionBatchConsumer>(host, message, message.CorrelationId);
+    }
+
+    /// <summary>
+    ///     (EN) When publishing the upload result fails, the upload consumer logs error type and stack trace without the
+    ///     exception object or its message.<br />
+    ///     (VI) Khi publish kết quả upload bị lỗi, upload consumer log loại lỗi và stack trace, không kèm đối tượng
+    ///     exception hay message.
+    /// </summary>
+    [Fact]
+    public async Task TransactionDataImport_PublishFailure_ShouldLogErrorTypeAndStackOnly()
+    {
+        await using var host = new LogPrivacyHost();
+        var message = new UploadTransactionDataMessage
+        {
+            CorrelationId = Guid.CreateVersion7(), FileName = "upload.xlsx", UploadedAt = DateTime.UtcNow,
+            TransactionData = [new TransactionDataRow { TransactionDate = RowDate, Description = "row", Amount = 1 }]
+        };
+
+        await AssertPublishFailureLogAsync<TransactionDataConsumer>(host, message, message.CorrelationId);
+    }
+
+    /// <summary>
+    ///     (EN) Each shipped settings file drops EF command, query and update logs and the Kestrel and ASP.NET Core
+    ///     diagnostics logs below Fatal, and still writes the middleware error log that reports the failure.<br />
+    ///     (VI) Mỗi file cấu hình đang phát hành loại log lệnh, truy vấn và cập nhật của EF cùng log của Kestrel, ASP.NET
+    ///     Core diagnostics dưới mức Fatal, mà vẫn ghi log lỗi của middleware để báo lỗi đó.
+    /// </summary>
+    [Theory]
+    [InlineData("appsettings.json")]
+    [InlineData("appsettings.Development.json")]
+    public async Task ShippedLogLevels_ShouldDropSqlCommandsAndUnhandledExceptionLogs(string fileName)
+    {
+        await using var host = new LogPrivacyHost();
+        using var logger = host.CreateShippedLevelLogger(fileName);
+
+        bool Writes(string category, LogEventLevel level) =>
+            logger.ForContext(Serilog.Core.Constants.SourceContextPropertyName, category).IsEnabled(level);
+
+        using (new AssertionScope())
+        {
+            Writes("Microsoft.EntityFrameworkCore.Database.Command", LogEventLevel.Error)
+                .Should().BeFalse("EF logs a failed command with its SQL text, where filter values are literals");
+            Writes("Microsoft.EntityFrameworkCore.Query", LogEventLevel.Error)
+                .Should().BeFalse("EF logs a failed query with the exception message");
+            Writes("Microsoft.EntityFrameworkCore.Update", LogEventLevel.Error)
+                .Should().BeFalse("EF logs a failed save with the exception message");
+            Writes("Microsoft.AspNetCore.Server.Kestrel", LogEventLevel.Error)
+                .Should().BeFalse("Kestrel logs an unhandled exception again, with its message");
+            Writes("Microsoft.AspNetCore.Diagnostics.DeveloperExceptionPageMiddleware", LogEventLevel.Error)
+                .Should().BeFalse("the developer exception page logs the exception message");
+            Writes(typeof(CorrelationMiddleware).FullName!, LogEventLevel.Error)
+                .Should().BeTrue("the middleware log is what still reports the failure");
+        }
+    }
+
+    /// <summary>
+    ///     (EN) The one reason each rejected token is rejected.<br />
+    ///     (VI) Lý do duy nhất khiến mỗi token bị từ chối.
+    /// </summary>
+    public enum RejectedToken
+    {
+        Expired,
+        WrongAudience,
+        WrongIssuer,
+        Malformed
+    }
+
+    /// <summary>
+    ///     (EN) Stands in for the account service and runs the given handler for every call.<br />
+    ///     (VI) Thay cho account service và chạy handler cho trước ở mọi lời gọi.
+    /// </summary>
+    public class StubAccountService : DispatchProxy
+    {
+        public Func<object?> Handler { get; set; } = () => null;
+
+        protected override object? Invoke(MethodInfo? targetMethod, object?[]? args) => Handler();
+    }
+
+    // The factory runs once per request scope, so the handler it returns can read that request's services.
+    private static LogPrivacyHost HostWithAccountSelections(Func<IServiceProvider, Func<object?>> createHandler) =>
+        new(services => services.Replace(ServiceDescriptor.Scoped<IAccountService>(provider =>
+        {
+            var service = DispatchProxy.Create<IAccountService, StubAccountService>();
+            ((StubAccountService)(object)service).Handler = createHandler(provider);
+            return service;
+        })));
+
+    // Booleans only: a failure never prints the captured exception or stack.
+    private static void AssertErrorDetail(CapturedLog log, params Type[] errorTypes)
+    {
+        using var scope = new AssertionScope();
+        var source = log.Property("SourceContext");
+        foreach (var errorType in errorTypes)
+            (log.Property("ErrorType")?.Contains(errorType.FullName!) ?? false)
+                .Should().BeTrue("{0} must log ErrorType holding {1}", source, errorType.FullName);
+        (log.Property("StackTrace")?.Contains("   at ") ?? false)
+            .Should().BeTrue("{0} must log the StackTrace property", source);
+        (log.Exception == null).Should().BeTrue("{0} must not pass the exception object to the logger", source);
+    }
+
+    // Only the consumer's own log is checked: MassTransit reports the failed consume with the exception as well.
+    private static async Task AssertPublishFailureLogAsync<TConsumer>(LogPrivacyHost host, object message,
+        Guid correlationId)
+    {
+        var marker = Marker();
+        var harness = await StartHarnessAsync(host);
+        using var observer = harness.Bus.ConnectPublishObserver(new FailingResultPublish(marker));
+
+        await harness.Bus.Publish(message, message.GetType());
+
+        var log = await host.WaitForLogAsync(entry => entry.Level == LogEventLevel.Error
+                                                      && entry.Property("SourceContext") == typeof(TConsumer).FullName
+                                                      && entry.Property("CorrelationId") == correlationId.ToString());
+        using var scope = new AssertionScope();
+        AssertErrorDetail(log, typeof(InvalidOperationException));
+        log.Properties.Values.Append(log.Message).Append(log.Exception ?? string.Empty)
+            .Any(text => text.Contains(marker))
+            .Should().BeFalse("the exception message must not be logged");
+    }
+
+    private sealed class FailingResultPublish(string error) : IPublishObserver
+    {
+        public Task PrePublish<T>(PublishContext<T> context) where T : class =>
+            context.Message is TransactionBatchCompleted or TransactionProcessedMessage
+                ? Task.FromException(new InvalidOperationException(error))
+                : Task.CompletedTask;
+
+        public Task PostPublish<T>(PublishContext<T> context) where T : class => Task.CompletedTask;
+
+        public Task PublishFault<T>(PublishContext<T> context, Exception exception) where T : class =>
+            Task.CompletedTask;
     }
 
     private static CapturedLog SingleErrorLog<TSource>(LogPrivacyHost host)

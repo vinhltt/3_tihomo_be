@@ -1,3 +1,4 @@
+using CoreFinance.Api.Middleware;
 using CoreFinance.Contracts.Messages;
 using MassTransit;
 using SerilogContext = Serilog.Context;
@@ -46,9 +47,9 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
             catch (Exception ex)
             {
                 var duration = DateTime.UtcNow - startTime;
-                logger.LogError(ex,
-                    "Critical error processing message - CorrelationId: {CorrelationId}, Duration: {DurationMs}ms, ErrorType: {ErrorType}",
-                    message.CorrelationId, duration.TotalMilliseconds, ex.GetType().FullName);
+                logger.LogError(
+                    "Critical error processing message - CorrelationId: {CorrelationId}, Duration: {DurationMs}ms, ErrorType: {ErrorType}, StackTrace: {StackTrace}",
+                    message.CorrelationId, duration.TotalMilliseconds, ex.GetErrorType(), ex.StackTrace);
                 throw;
             }
         }
@@ -88,9 +89,9 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
                 var error = $"Failed to process transaction {transactionRow.Description}: {ex.Message}";
                 errors.Add(error);
 
-                logger.LogError(ex,
-                    "Transaction processing failed - RowNumber: {RowNumber}, CorrelationId: {CorrelationId}, ErrorType: {ErrorType}",
-                    rowNumber, message.CorrelationId, ex.GetType().FullName);
+                logger.LogError(
+                    "Transaction processing failed - RowNumber: {RowNumber}, CorrelationId: {CorrelationId}, ErrorType: {ErrorType}, StackTrace: {StackTrace}",
+                    rowNumber, message.CorrelationId, ex.GetErrorType(), ex.StackTrace);
             }
         }
 

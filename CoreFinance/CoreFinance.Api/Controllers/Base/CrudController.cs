@@ -3,6 +3,7 @@ using Shared.EntityFramework.DTOs;
 using Microsoft.AspNetCore.Mvc;
 using Shared.EntityFramework.BaseEfModels;
 using CoreFinance.Api.Extensions;
+using CoreFinance.Api.Middleware;
 using CoreFinance.Application.Interfaces;
 using FluentValidation;
 
@@ -99,7 +100,9 @@ public abstract class CrudController<TEntity, TCreateRequest, TUpdateRequest,
         }
         catch (Exception ex)
         {
-            Logger.LogError(ex, "An error occurred while updating the entity with ID {Id}", id);
+            Logger.LogError(
+                "An error occurred while updating the entity with ID {Id} - ErrorType: {ErrorType} - StackTrace: {StackTrace}",
+                id, ex.GetErrorType(), ex.StackTrace);
             return StatusCode(StatusCodes.Status500InternalServerError);
         }
     }

@@ -78,15 +78,7 @@ public sealed class LogPrivacyHost : WebApplicationFactory<Program>
     ///     Lists the log calls and trace parts that carry a forbidden value, without echoing any captured content. (EN)<br />
     ///     Liệt kê lời gọi log và phần trace chứa giá trị cấm, không in lại nội dung đã bắt. (VI)
     /// </summary>
-    public IReadOnlyList<string> FindLeaks(params (string Label, string Value)[] forbidden) =>
-        FindLeaks(static _ => false, forbidden);
-
-    /// <summary>
-    ///     Same check, ignoring the exception text of the logs that are meant to keep the exception object. (EN)<br />
-    ///     Cùng phép kiểm, bỏ qua nội dung exception của những log được phép giữ đối tượng exception. (VI)
-    /// </summary>
-    public IReadOnlyList<string> FindLeaks(Func<CapturedLog, bool> keepsException,
-        params (string Label, string Value)[] forbidden)
+    public IReadOnlyList<string> FindLeaks(params (string Label, string Value)[] forbidden)
     {
         List<string> LabelsIn(string text) => forbidden
             .Where(item => text.Contains(item.Value, StringComparison.OrdinalIgnoreCase))
@@ -98,7 +90,7 @@ public sealed class LogPrivacyHost : WebApplicationFactory<Program>
         {
             var parts = log.Properties.Select(property => (Part: $"property {property.Key}", Text: property.Value))
                 .Append((Part: "message", Text: log.Message))
-                .Append((Part: "exception", Text: keepsException(log) ? string.Empty : log.Exception ?? string.Empty));
+                .Append((Part: "exception", Text: log.Exception ?? string.Empty));
             var found = parts.SelectMany(part => LabelsIn(part.Text).Select(label => (Label: label, part.Part))).ToList();
             if (found.Count == 0) continue;
 
@@ -116,6 +108,42 @@ public sealed class LogPrivacyHost : WebApplicationFactory<Program>
             select $"trace {activity.Source} {part.Part}: {label}");
 
         return leaks.Distinct().ToList();
+    }
+
+    /// <summary>
+    ///     Waits for a log written after the client has stopped waiting for the server. (EN)<br />
+    ///     Chờ một log được ghi sau khi client đã thôi chờ server. (VI)
+    /// </summary>
+    public async Task<CapturedLog> WaitForLogAsync(Func<CapturedLog, bool> matches)
+    {
+        var waited = Stopwatch.StartNew();
+        CapturedLog? found;
+        while ((found = _logs.FirstOrDefault(matches)) is null)
+        {
+            if (waited.Elapsed > TimeSpan.FromSeconds(10))
+                throw new TimeoutException("The expected log was not captured.");
+            await Task.Delay(10);
+        }
+
+        return found;
+    }
+
+    /// <summary>
+    ///     A logger with only the minimum levels of one shipped settings file, to ask what that file lets through. (EN)<br />
+    ///     Logger chỉ có các mức log tối thiểu của một file cấu hình đang phát hành, để hỏi file đó cho qua những gì. (VI)
+    /// </summary>
+    public Serilog.Core.Logger CreateShippedLevelLogger(string fileName)
+    {
+        var shipped = new ConfigurationBuilder()
+            .AddJsonFile(Path.Combine(Services.GetRequiredService<IHostEnvironment>().ContentRootPath, fileName),
+                optional: false)
+            .Build();
+        var levels = new ConfigurationBuilder()
+            .AddInMemoryCollection(shipped.AsEnumerable().Where(entry => entry.Value != null
+                && entry.Key.StartsWith("Serilog:MinimumLevel", StringComparison.Ordinal)))
+            .Build();
+
+        return new LoggerConfiguration().ReadFrom.Configuration(levels).CreateLogger();
     }
 
     public string? ActivityTag(string traceId, string operation, string tag) => _activities

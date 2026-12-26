@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using CoreFinance.Api.Middleware;
 using CoreFinance.Contracts.Messages;
 using MassTransit;
 using SerilogContext = Serilog.Context;
@@ -96,9 +97,9 @@ public class TransactionBatchConsumer(
                 activity?.SetTag("error", true);
                 activity?.SetTag("error.type", ex.GetType().FullName);
                 
-                logger.LogError(ex,
-                    "Critical error processing TransactionBatch - CorrelationId: {CorrelationId}, BatchId: {BatchId}, Duration: {DurationMs}ms, ErrorType: {ErrorType}",
-                    message.CorrelationId, message.BatchId, duration.TotalMilliseconds, ex.GetType().FullName);
+                logger.LogError(
+                    "Critical error processing TransactionBatch - CorrelationId: {CorrelationId}, BatchId: {BatchId}, Duration: {DurationMs}ms, ErrorType: {ErrorType}, StackTrace: {StackTrace}",
+                    message.CorrelationId, message.BatchId, duration.TotalMilliseconds, ex.GetErrorType(), ex.StackTrace);
                 throw;
             }
         }
@@ -137,9 +138,9 @@ public class TransactionBatchConsumer(
                 var error = $"Failed to process transaction {transaction.TransactionId}: {ex.Message}";
                 errors.Add(error);
 
-                logger.LogError(ex,
-                    "Transaction processing failed from ExcelApi - TransactionId: {TransactionId}, CorrelationId: {CorrelationId}, BatchId: {BatchId}, ErrorType: {ErrorType}",
-                    transaction.TransactionId, message.CorrelationId, message.BatchId, ex.GetType().FullName);
+                logger.LogError(
+                    "Transaction processing failed from ExcelApi - TransactionId: {TransactionId}, CorrelationId: {CorrelationId}, BatchId: {BatchId}, ErrorType: {ErrorType}, StackTrace: {StackTrace}",
+                    transaction.TransactionId, message.CorrelationId, message.BatchId, ex.GetErrorType(), ex.StackTrace);
             }
         }
 

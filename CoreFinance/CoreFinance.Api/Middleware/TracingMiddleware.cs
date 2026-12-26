@@ -97,6 +97,14 @@ public class TracingMiddleware
                 activity?.SetStatus(ActivityStatusCode.Ok);
             }
         }
+        catch (OperationCanceledException) when (context.RequestAborted.IsCancellationRequested)
+        {
+            // A client abort is not a server failure: the span gets 499 and no error status.
+            activity?.SetTag("http.status_code", StatusCodes.Status499ClientClosedRequest);
+            _logger.LogInformation("Request aborted by client during request processing");
+
+            throw;
+        }
         catch (Exception ex)
         {
             // Record exception in span
@@ -111,7 +119,9 @@ public class TracingMiddleware
                 activity?.SetTag("error.stack", ex.StackTrace);
             }
 
-            _logger.LogError(ex, "Unhandled exception occurred during request processing");
+            _logger.LogError(
+                "Unhandled exception occurred during request processing - ErrorType: {ErrorType} - StackTrace: {StackTrace}",
+                ex.GetErrorType(), ex.StackTrace);
             
             throw;
         }
