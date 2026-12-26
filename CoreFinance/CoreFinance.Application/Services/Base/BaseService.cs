@@ -119,7 +119,7 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
     {
         var query = unitOfWork.Repository<TEntity, TKey>();
         var result = await Mapper.ProjectTo<TViewModel>(query.GetNoTrackingEntities()).ToListAsync();
-        logger.LogTrace("{GetAllDtoAsync} result: {result}", nameof(GetAllDtoAsync), result.TryParseToString());
+        logger.LogTrace("{GetAllDtoAsync} result count: {count}", nameof(GetAllDtoAsync), result.Count);
         return result;
     }
 
@@ -137,7 +137,7 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
         logger.LogTrace("{GetByIdAsync} request: {id}", nameof(GetByIdAsync), id.TryParseToString());
         var entity = await unitOfWork.Repository<TEntity, TKey>().GetByIdNoTrackingAsync(id);
         var result = Mapper.Map<TViewModel>(entity);
-        logger.LogTrace("{GetByIdAsync} result: {result}", nameof(GetByIdAsync), result.TryParseToString());
+        logger.LogTrace("{GetByIdAsync} completed: {id}", nameof(GetByIdAsync), id.TryParseToString());
         return result;
     }
 
@@ -153,8 +153,7 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
     /// </returns>
     public virtual async Task<TViewModel?> UpdateAsync(TKey id, TUpdateRequest request)
     {
-        logger.LogTrace("{UpdateAsync} request: {id}, {request}", nameof(UpdateAsync), id,
-            request.TryParseToString());
+        logger.LogTrace("{UpdateAsync} request: {id}", nameof(UpdateAsync), id);
         if (id is null || !id.Equals(request.Id))
             throw new KeyNotFoundException();
         ValidateUpdate(request);
@@ -163,7 +162,7 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
         try
         {
             var entity = await unitOfWork.Repository<TEntity, TKey>().GetByIdAsync(id);
-            logger.LogTrace("{UpdateAsync} old entity: {entity}", nameof(UpdateAsync), entity.TryParseToString());
+            logger.LogTrace("{UpdateAsync} old entity lookup: {id}", nameof(UpdateAsync), id);
 
             if (entity == null)
             {
@@ -173,7 +172,7 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
             }
 
             entity = Mapper.Map(request, entity);
-            logger.LogTrace("{UpdateAsync} new entity: {entity}", nameof(UpdateAsync), entity.TryParseToString());
+            logger.LogTrace("{UpdateAsync} new entity mapped: {id}", nameof(UpdateAsync), id);
             var countAffect = await unitOfWork.Repository<TEntity, TKey>().UpdateAsync(entity);
             logger.LogTrace("{UpdateAsync} updated entity count: {countAffect}", nameof(UpdateAsync),
                 countAffect.TryParseToString());
@@ -182,7 +181,7 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
                 throw new UpdateFailedException("Failed to update the entity");
             }
             var result = Mapper.Map<TViewModel>(entity);
-            logger.LogTrace("{UpdateAsync} result: {result}", nameof(UpdateAsync), result.TryParseToString());
+            logger.LogTrace("{UpdateAsync} completed: {id}", nameof(UpdateAsync), id);
             await trans.CommitAsync();
             return result;
         }
@@ -210,16 +209,12 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
         await using var trans = await unitOfWork.BeginTransactionAsync();
         try
         {            
-            logger.LogTrace("{CreateAsync} request: {request}", nameof(CreateAsync), request.TryParseToString());
+            logger.LogTrace("{CreateAsync} request received", nameof(CreateAsync));
             
             var entityNew = new TEntity();
             Mapper.Map(request, entityNew);
             
-            logger.LogTrace("{CreateAsync} entitiesNew: {entityNew}", nameof(CreateAsync),
-                entityNew.TryParseToString());
-                
-            logger.LogTrace("{CreateAsync} entitiesNew: {entityNew}", nameof(CreateAsync),
-                entityNew.TryParseToString());
+            logger.LogTrace("{CreateAsync} new entity mapped", nameof(CreateAsync));
             var countAffect =
                 await unitOfWork.Repository<TEntity, TKey>().CreateAsync(entityNew);
             logger.LogTrace("{CreateAsync} created entity count: {countAffect}", nameof(CreateAsync),
@@ -233,7 +228,7 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
             }
 
             var result = Mapper.Map<TViewModel>(entityNew);
-            logger.LogTrace("{CreateAsync} result: {result}", nameof(CreateAsync), result.TryParseToString());
+            logger.LogTrace("{CreateAsync} created: {id}", nameof(CreateAsync), entityNew.Id);
             await trans.CommitAsync();
             return result;
         }
@@ -259,12 +254,12 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
         await using var trans = await unitOfWork.BeginTransactionAsync();
         try
         {            var baseCreateRequests = request as TCreateRequest[] ?? request.ToArray();
-            logger.LogTrace("{CreateAsync} request: {baseCreateRequests}", nameof(CreateAsync),
-                baseCreateRequests.TryParseToString());
+            logger.LogTrace("{CreateAsync} request count: {count}", nameof(CreateAsync),
+                baseCreateRequests.Length);
 
             var entitiesNew = Mapper.Map<List<TEntity>>(baseCreateRequests);
-            logger.LogTrace("{CreateAsync} entitiesNew: {entitiesNew}", nameof(CreateAsync),
-                entitiesNew.TryParseToString());
+            logger.LogTrace("{CreateAsync} mapped entity count: {count}", nameof(CreateAsync),
+                entitiesNew.Count);
             var effectedCount =
                 await unitOfWork.Repository<TEntity, TKey>().CreateAsync(entitiesNew);
             logger.LogTrace("{CreateAsync} effected count: {effectedCount}", nameof(CreateAsync),
@@ -280,8 +275,8 @@ public abstract class BaseService<TEntity, TCreateRequest, TUpdateRequest, TView
             // Map các entities đã được tạo thành ViewModels
             var result = Mapper.Map<IEnumerable<TViewModel>>(entitiesNew);
             var baseViewModels = result as TViewModel[] ?? result.ToArray();
-            logger.LogTrace("{CreateAsync} result: {baseViewModels}", nameof(CreateAsync),
-                baseViewModels.TryParseToString());
+            logger.LogTrace("{CreateAsync} result count: {count}", nameof(CreateAsync),
+                baseViewModels.Length);
             await trans.CommitAsync();
 
             return baseViewModels;

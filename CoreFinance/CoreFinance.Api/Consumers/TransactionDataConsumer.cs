@@ -27,8 +27,8 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
         using (SerilogContext.LogContext.PushProperty("ConsumerType", nameof(TransactionDataConsumer)))
         {
             logger.LogInformation(
-                "Message received - CorrelationId: {CorrelationId}, TransactionCount: {Count}, UploadedAt: {UploadedAt}, ReceivedAt: {ReceivedAt}",
-                message.CorrelationId, message.TransactionData.Count, message.UploadedAt, startTime);
+                "Message received - CorrelationId: {CorrelationId}, TransactionCount: {Count}, ReceivedAt: {ReceivedAt}",
+                message.CorrelationId, message.TransactionData.Count, startTime);
 
             try
             {
