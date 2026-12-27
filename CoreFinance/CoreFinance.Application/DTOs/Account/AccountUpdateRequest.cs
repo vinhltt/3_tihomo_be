@@ -33,6 +33,18 @@ public class AccountUpdateRequest : BaseUpdateRequest<Guid>
     public string? Currency { get; set; }
 
     /// <summary>
+    ///     The balance of the account at its InitDate; required, may be negative. (EN)<br />
+    ///     Số dư của tài khoản tại InitDate; bắt buộc, được phép âm. (VI)
+    /// </summary>
+    public decimal? InitialBalance { get; set; }
+
+    /// <summary>
+    ///     The UTC+7 business day on which the account starts; required, and it can only stay or move earlier. (EN)<br />
+    ///     Ngày nghiệp vụ UTC+7 account bắt đầu; bắt buộc, chỉ được giữ nguyên hoặc lùi sớm hơn. (VI)
+    /// </summary>
+    public DateOnly? InitDate { get; set; }
+
+    /// <summary>
     ///     The updated available credit limit for credit card accounts (optional). (EN)<br />
     ///     Hạn mức tín dụng khả dụng được cập nhật cho tài khoản thẻ tín dụng (tùy chọn). (VI)
     /// </summary>

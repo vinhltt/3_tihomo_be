@@ -48,11 +48,20 @@ internal sealed class BackendFinanceClient : IDisposable
     public Task<HttpResponseMessage> PostJsonAsync(string path, object body) =>
         _http.PostAsync(path, new StringContent(JsonSerializer.Serialize(body), System.Text.Encoding.UTF8, "application/json"));
 
+    /// <summary>
+    ///     (EN) The InitDate of the accounts tests create. It is earlier than every transaction date the tests use; without
+    ///     it an account starts today and rejects past dates.<br />
+    ///     (VI) InitDate của account do test tạo. Nó sớm hơn mọi ngày giao dịch test dùng; thiếu nó thì account bắt đầu từ
+    ///     hôm nay và từ chối ngày quá khứ.
+    /// </summary>
+    public const string PastInitDate = "2000-01-01";
+
     public async Task<Guid> CreateAccountAsync(string name)
     {
         var response = await PostFormAsync("/api/Account", new Dictionary<string, string>
         {
-            ["Name"] = name, ["Type"] = "Bank", ["Currency"] = "VND", ["InitialBalance"] = "1000000"
+            ["Name"] = name, ["Type"] = "Bank", ["Currency"] = "VND", ["InitialBalance"] = "1000000",
+            ["InitDate"] = PastInitDate
         });
         response.EnsureSuccessStatusCode();
         return await IdOf(response);

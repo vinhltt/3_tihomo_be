@@ -25,6 +25,10 @@ public class UpdateAccountRequestValidator : AbstractValidator<AccountUpdateRequ
             .Must(type => IsDefinedAccountTypeName(type!))
             .WithMessage(CoreFinanceMessages.AccountTypeInvalid);
         RuleFor(x => x.Currency).NotEmpty().MaximumLength(10);
+        // PUT replaces the account, so a missing balance must not be stored as 0. NotEmpty accepts 0001-01-01 on a
+        // nullable date.
+        RuleFor(x => x.InitialBalance).NotNull();
+        RuleFor(x => x.InitDate).Cascade(CascadeMode.Stop).NotNull().NotEqual(default(DateOnly));
         this.RuleForAccountCode(x => x.Code);
     }
 

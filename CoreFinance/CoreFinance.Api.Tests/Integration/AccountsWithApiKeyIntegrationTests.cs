@@ -176,6 +176,8 @@ public class AccountsWithApiKeyIntegrationTests : IClassFixture<WebApplicationFa
         formData.Add(new StringContent(request.Name ?? string.Empty), "Name");
         formData.Add(new StringContent(request.Type?.ToString() ?? string.Empty), "Type");
         formData.Add(new StringContent(request.Currency ?? string.Empty), "Currency");
+        formData.Add(new StringContent(request.InitialBalance?.ToString() ?? string.Empty), "InitialBalance");
+        formData.Add(new StringContent(request.InitDate?.ToString("yyyy-MM-dd") ?? string.Empty), "InitDate");
         
         // Description field removed from request DTOs
         return formData;
@@ -289,9 +291,9 @@ public class AccountsWithApiKeyIntegrationTests : IClassFixture<WebApplicationFa
         var response = await _client.GetAsync($"/api/Account/{invalidId}");
         
         // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.InternalServerError); // Based on CrudController implementation
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
         
-        _output.WriteLine($"Server error returned for invalid ID: {invalidId}");
+        _output.WriteLine($"Not found returned for invalid ID: {invalidId}");
     }
 
     [Fact]
@@ -305,7 +307,9 @@ public class AccountsWithApiKeyIntegrationTests : IClassFixture<WebApplicationFa
             Id = _testAccount!.Id,
             Name = "Updated Savings Account",
             Type = AccountType.Bank.ToString(),
-            Currency = "USD"
+            Currency = "USD",
+            InitialBalance = 250m,
+            InitDate = new DateOnly(2000, 1, 1)
         };
 
         // Act
@@ -317,6 +321,8 @@ public class AccountsWithApiKeyIntegrationTests : IClassFixture<WebApplicationFa
         var accountResponse = await DeserializeResponseAsync<AccountViewModel>(response);
         accountResponse.Should().NotBeNull();
         accountResponse!.Name.Should().Be(updateRequest.Name);
+        accountResponse.InitialBalance.Should().Be(updateRequest.InitialBalance);
+        accountResponse.InitDate.Should().Be(updateRequest.InitDate);
         // Description field removed from DTO
         
         _output.WriteLine($"Updated account: {accountResponse.Name}");
@@ -359,13 +365,13 @@ public class AccountsWithApiKeyIntegrationTests : IClassFixture<WebApplicationFa
         
         // Verify account is soft deleted by trying to get it
         var getResponse = await _client.GetAsync($"/api/Account/{_testAccount.Id}");
-        getResponse.StatusCode.Should().Be(HttpStatusCode.InternalServerError); // Should not be found
+        getResponse.StatusCode.Should().Be(HttpStatusCode.NotFound); // Should not be found
         
         _output.WriteLine($"Successfully deleted account: {_testAccount.Id}");
     }
 
     [Fact]
-    public async Task DeleteAccount_WithInvalidId_ShouldReturnNoContent()
+    public async Task DeleteAccount_WithInvalidId_ShouldReturnNotFound()
     {
         // Arrange
         await InitializeTestAsync();
@@ -375,9 +381,9 @@ public class AccountsWithApiKeyIntegrationTests : IClassFixture<WebApplicationFa
         var response = await _client.DeleteAsync($"/api/Account/{invalidId}");
         
         // Assert
-        response.StatusCode.Should().Be(HttpStatusCode.NoContent);
+        response.StatusCode.Should().Be(HttpStatusCode.NotFound);
         
-        _output.WriteLine($"No content returned for invalid ID: {invalidId}");
+        _output.WriteLine($"Not found returned for invalid ID: {invalidId}");
     }
 
     [Fact]
@@ -438,20 +444,17 @@ public class AccountsWithApiKeyIntegrationTests : IClassFixture<WebApplicationFa
         // Remove API key header
         _client.DefaultRequestHeaders.Authorization = null;
 
-        // Act & Assert - Test multiple endpoints
-        var endpoints = new[]
+        // Act
+        var responses = new[]
         {
-            $"/api/Account/{_testAccount!.Id}",
-            "/api/Account"
+            await _client.GetAsync($"/api/Account/{_testAccount!.Id}"),
+            await _client.GetAsync("/api/Account/selections"),
+            await _client.PostAsync("/api/Account/filter", CreateJsonContent(new FilterBodyRequest()))
         };
 
-        foreach (var endpoint in endpoints)
-        {
-            var response = await _client.GetAsync(endpoint);
-            // Note: Based on current implementation, this might not return 401
-            // The actual behavior depends on API Key middleware configuration
-            _output.WriteLine($"Response for {endpoint} without API key: {response.StatusCode}");
-        }
+        // Assert
+        responses.Select(response => response.StatusCode).Should()
+            .OnlyContain(status => status == HttpStatusCode.Unauthorized);
     }
 
     [Fact]
@@ -467,8 +470,7 @@ public class AccountsWithApiKeyIntegrationTests : IClassFixture<WebApplicationFa
         var response = await _client.GetAsync($"/api/Account/{_testAccount!.Id}");
         
         // Assert
-        // Note: The actual behavior depends on API Key middleware implementation
-        _output.WriteLine($"Response with invalid API key: {response.StatusCode}");
+        response.StatusCode.Should().Be(HttpStatusCode.Unauthorized);
     }
 
     #endregion

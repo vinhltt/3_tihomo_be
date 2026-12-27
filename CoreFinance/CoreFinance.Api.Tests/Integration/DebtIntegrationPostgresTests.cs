@@ -1740,7 +1740,8 @@ public sealed class DebtIntegrationPostgresTests
     {
         using var response = await caller.Api.PostFormAsync("/api/Account", new Dictionary<string, string>
         {
-            ["Name"] = name, ["Type"] = "Bank", ["Currency"] = "VND", ["InitialBalance"] = "1000000"
+            ["Name"] = name, ["Type"] = "Bank", ["Currency"] = "VND", ["InitialBalance"] = "1000000",
+            ["InitDate"] = BackendFinanceClient.PastInitDate
         });
         response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
         return await BackendFinanceClient.IdOf(response);

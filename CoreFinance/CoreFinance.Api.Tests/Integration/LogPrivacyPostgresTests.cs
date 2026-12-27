@@ -225,7 +225,8 @@ public class LogPrivacyPostgresTests
             Content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["Name"] = markers.AccountName, ["Type"] = nameof(AccountType.Bank), ["Currency"] = "USD",
-                ["CardNumber"] = markers.CardNumber, ["InitialBalance"] = Balance
+                ["CardNumber"] = markers.CardNumber, ["InitialBalance"] = Balance,
+                ["InitDate"] = BackendFinanceClient.PastInitDate
             })
         };
         using var accountResponse = await client.SendAsync(accountRequest);

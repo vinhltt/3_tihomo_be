@@ -18,7 +18,6 @@ using Microsoft.AspNetCore.Http;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using Serilog.Events;
-using Shared.Contracts.Exceptions;
 
 namespace CoreFinance.Api.Tests.Integration;
 
@@ -76,7 +75,8 @@ public class LogPrivacyTests
             AccountForm(name, cardNumber, accountId), HttpStatusCode.OK);
 
         AssertRequestLogged(host, traceId, HttpStatusCode.OK);
-        AssertNoLeaks(host, ("account name", name), ("card number", cardNumber), ("available limit", Limit));
+        AssertNoLeaks(host, ("account name", name), ("card number", cardNumber), ("initial balance", Balance),
+            ("available limit", Limit));
     }
 
     /// <summary>
@@ -151,13 +151,36 @@ public class LogPrivacyTests
     }
 
     /// <summary>
-    ///     (EN) Updating an unknown account, answered with 500, leaves the submitted values out of logs and traces.<br />
-    ///     (VI) Sửa account không tồn tại, trả 500, không để giá trị đã gửi vào log và trace.
+    ///     (EN) Updating an unknown account, answered with 404, leaves the submitted values out of logs and traces.<br />
+    ///     (VI) Sửa account không tồn tại, trả 404, không để giá trị đã gửi vào log và trace.
+    /// </summary>
+    [Fact]
+    public async Task UnknownAccountUpdate_ShouldNotLogOrTraceSubmittedValues()
+    {
+        await using var host = new LogPrivacyHost();
+        var accountId = Guid.CreateVersion7();
+        var name = Marker();
+        var cardNumber = Marker();
+
+        var traceId = await SendAsync(host, HttpMethod.Put, $"/api/Account/{accountId}",
+            AccountForm(name, cardNumber, accountId), HttpStatusCode.NotFound);
+
+        AssertRequestLogged(host, traceId, HttpStatusCode.NotFound);
+        AssertNoLeaks(host, ("account name", name), ("card number", cardNumber), ("initial balance", Balance),
+            ("available limit", Limit));
+    }
+
+    /// <summary>
+    ///     (EN) A failed account update, answered with 500, leaves the submitted values and the exception message out of
+    ///     logs and traces.<br />
+    ///     (VI) Sửa account bị lỗi, trả 500, không để giá trị đã gửi và message của exception vào log và trace.
     /// </summary>
     [Fact]
     public async Task FailedRequest_ShouldNotLogOrTraceSubmittedValues()
     {
-        await using var host = new LogPrivacyHost();
+        var marker = Marker();
+        // No request reaches a server error through the real service here, so the update itself is made to fail.
+        await using var host = HostWithAccountSelections(_ => () => throw new InvalidOperationException(marker));
         var accountId = Guid.CreateVersion7();
         var name = Marker();
         var cardNumber = Marker();
@@ -166,7 +189,8 @@ public class LogPrivacyTests
             AccountForm(name, cardNumber, accountId), HttpStatusCode.InternalServerError);
 
         AssertRequestLogged(host, traceId, HttpStatusCode.InternalServerError);
-        AssertNoLeaks(host, ("account name", name), ("card number", cardNumber), ("available limit", Limit));
+        AssertNoLeaks(host, ("account name", name), ("card number", cardNumber), ("initial balance", Balance),
+            ("available limit", Limit), ("exception message", marker));
     }
 
     /// <summary>
@@ -261,7 +285,7 @@ public class LogPrivacyTests
     [Fact]
     public async Task FailedRequest_ShouldBeTraceableByTraceIdWithErrorType()
     {
-        await using var host = new LogPrivacyHost();
+        await using var host = HostWithAccountSelections(_ => () => throw new InvalidOperationException());
         var accountId = Guid.CreateVersion7();
 
         var traceId = await SendAsync(host, HttpMethod.Put, $"/api/Account/{accountId}",
@@ -270,7 +294,7 @@ public class LogPrivacyTests
         AssertRequestSummary(host, traceId, "PUT", $"/api/Account/{accountId}", HttpStatusCode.InternalServerError);
         var errorLog = SingleErrorLog<AccountController>(host);
         errorLog.Property("TraceId").Should().Be(traceId, "the error must be found by the same trace id");
-        AssertErrorDetail(errorLog, typeof(EntityNotFoundException));
+        AssertErrorDetail(errorLog, typeof(InvalidOperationException));
     }
 
     /// <summary>
@@ -790,10 +814,10 @@ public class LogPrivacyTests
         var form = new Dictionary<string, string>
         {
             ["Name"] = name, ["Type"] = nameof(AccountType.Bank), ["Currency"] = "USD",
-            ["CardNumber"] = cardNumber, ["AvailableLimit"] = Limit
+            ["CardNumber"] = cardNumber, ["AvailableLimit"] = Limit, ["InitialBalance"] = Balance,
+            ["InitDate"] = BackendFinanceClient.PastInitDate
         };
-        if (id is null) form["InitialBalance"] = Balance;
-        else form["Id"] = id.Value.ToString();
+        if (id is not null) form["Id"] = id.Value.ToString();
         return form;
     }
 

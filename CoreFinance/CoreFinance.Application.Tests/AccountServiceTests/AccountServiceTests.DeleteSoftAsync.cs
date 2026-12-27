@@ -3,8 +3,10 @@ using CoreFinance.Domain.BaseRepositories;
 using CoreFinance.Domain.Entities;
 using CoreFinance.Domain.UnitOfWorks;
 using FluentAssertions;
+using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
 using Moq;
+using Shared.Contracts.Exceptions;
 
 namespace CoreFinance.Application.Tests.AccountServiceTests;
 
@@ -25,12 +27,8 @@ public partial class AccountServiceTests
         var accountId = Guid.CreateVersion7();
         var expectedAffectedCount = 1;
 
-        var repoMock = new Mock<IBaseRepository<Account, Guid>>();
-        repoMock.Setup(r => r.DeleteSoftAsync(accountId))
-            .ReturnsAsync(expectedAffectedCount);
-
-        var unitOfWorkMock = new Mock<IUnitOfWork>();
-        unitOfWorkMock.Setup(u => u.Repository<Account, Guid>()).Returns(repoMock.Object);
+        var repoMock = OwnedAccountRepository(accountId, expectedAffectedCount);
+        var unitOfWorkMock = DeleteUnitOfWork(repoMock);
 
         var loggerMock = new Mock<ILogger<AccountService>>();
         var service = CreateService(_mapper, unitOfWorkMock.Object, loggerMock.Object);
@@ -41,40 +39,37 @@ public partial class AccountServiceTests
         // Assert
         result.Should().Be(expectedAffectedCount);
 
-        repoMock.Verify(r => r.DeleteSoftAsync(accountId), Times.Once);
+        repoMock.Verify(r => r.GetByIdAsync(accountId), Times.Once);
+        SoftDeletes(repoMock).Should().Be(1);
         // DeleteSoftAsync doesn't call SaveChangesAsync in BaseService, it's handled by repository
         unitOfWorkMock.Verify(u => u.SaveChangesAsync(), Times.Never);
     }
 
     /// <summary>
-    ///     Verifies that DeleteSoftAsync returns zero when the entity to soft delete does not exist. (EN)<br />
-    ///     Xác minh rằng DeleteSoftAsync trả về không khi thực thể cần xóa mềm không tồn tại. (VI)
+    ///     Verifies that DeleteSoftAsync throws EntityNotFoundException and deletes nothing when the owner-scoped read finds
+    ///     no account, which is the case of a missing and of a foreign account. (EN)<br />
+    ///     Xác minh rằng DeleteSoftAsync ném EntityNotFoundException và không xóa gì khi lần đọc theo owner không thấy
+    ///     account, tức là account không tồn tại hoặc của người khác. (VI)
     /// </summary>
     [Fact]
-    public async Task DeleteSoftAsync_ShouldReturnZero_WhenEntityDoesNotExist()
+    public async Task DeleteSoftAsync_ShouldThrowEntityNotFoundWithoutDeleting_WhenAccountIsMissingOrForeign()
     {
         // Arrange
         var accountId = Guid.CreateVersion7();
-        var expectedAffectedCount = 0;
 
-        var repoMock = new Mock<IBaseRepository<Account, Guid>>();
-        repoMock.Setup(r => r.DeleteSoftAsync(accountId))
-            .ReturnsAsync(expectedAffectedCount);
+        // The delete would succeed if reached: the repository delete itself does not filter by owner.
+        var repoMock = OwnedAccountRepository(accountId, 1);
+        repoMock.Setup(r => r.GetByIdAsync(accountId)).ReturnsAsync((Account?)null);
+        var unitOfWorkMock = DeleteUnitOfWork(repoMock);
 
-        var unitOfWorkMock = new Mock<IUnitOfWork>();
-        unitOfWorkMock.Setup(u => u.Repository<Account, Guid>()).Returns(repoMock.Object);
-
-        var loggerMock = new Mock<ILogger<AccountService>>();
-        var service = CreateService(_mapper, unitOfWorkMock.Object, loggerMock.Object);
+        var service = CreateService(_mapper, unitOfWorkMock.Object, new Mock<ILogger<AccountService>>().Object);
 
         // Act
-        var result = await service.DeleteSoftAsync(accountId);
+        Func<Task> act = async () => await service.DeleteSoftAsync(accountId);
 
         // Assert
-        result.Should().Be(expectedAffectedCount);
-
-        repoMock.Verify(r => r.DeleteSoftAsync(accountId), Times.Once);
-        unitOfWorkMock.Verify(u => u.SaveChangesAsync(), Times.Never);
+        await act.Should().ThrowAsync<EntityNotFoundException>();
+        SoftDeletes(repoMock).Should().Be(0);
     }
 
     /// <summary>
@@ -89,12 +84,10 @@ public partial class AccountServiceTests
         var accountId = Guid.CreateVersion7();
         var expectedException = new InvalidOperationException("Database error during soft delete");
 
-        var repoMock = new Mock<IBaseRepository<Account, Guid>>();
-        repoMock.Setup(r => r.DeleteSoftAsync(accountId))
-            .ThrowsAsync(expectedException);
-
-        var unitOfWorkMock = new Mock<IUnitOfWork>();
-        unitOfWorkMock.Setup(u => u.Repository<Account, Guid>()).Returns(repoMock.Object);
+        var repoMock = OwnedAccountRepository(accountId, 1);
+        repoMock.Setup(r => r.DeleteSoftAsync(accountId)).ThrowsAsync(expectedException);
+        repoMock.Setup(r => r.DeleteSoftAsync(It.IsAny<Account>())).ThrowsAsync(expectedException);
+        var unitOfWorkMock = DeleteUnitOfWork(repoMock);
 
         var loggerMock = new Mock<ILogger<AccountService>>();
         var service = CreateService(_mapper, unitOfWorkMock.Object, loggerMock.Object);
@@ -105,7 +98,7 @@ public partial class AccountServiceTests
         // Assert
         await act.Should().ThrowAsync<InvalidOperationException>().WithMessage("Database error during soft delete");
 
-        repoMock.Verify(r => r.DeleteSoftAsync(accountId), Times.Once);
+        SoftDeletes(repoMock).Should().Be(1);
         unitOfWorkMock.Verify(u => u.SaveChangesAsync(), Times.Never);
     }
 
@@ -154,12 +147,8 @@ public partial class AccountServiceTests
         // Arrange
         var accountId = Guid.CreateVersion7();
 
-        var repoMock = new Mock<IBaseRepository<Account, Guid>>();
-        repoMock.Setup(r => r.DeleteSoftAsync(accountId))
-            .ReturnsAsync(affectedCount);
-
-        var unitOfWorkMock = new Mock<IUnitOfWork>();
-        unitOfWorkMock.Setup(u => u.Repository<Account, Guid>()).Returns(repoMock.Object);
+        var repoMock = OwnedAccountRepository(accountId, affectedCount);
+        var unitOfWorkMock = DeleteUnitOfWork(repoMock);
 
         var loggerMock = new Mock<ILogger<AccountService>>();
         var service = CreateService(_mapper, unitOfWorkMock.Object, loggerMock.Object);
@@ -170,7 +159,29 @@ public partial class AccountServiceTests
         // Assert
         result.Should().Be(affectedCount);
 
-        repoMock.Verify(r => r.DeleteSoftAsync(accountId), Times.Once);
+        SoftDeletes(repoMock).Should().Be(1);
         unitOfWorkMock.Verify(u => u.SaveChangesAsync(), Times.Never);
     }
+
+    // The account exists for the current owner. Both soft delete overloads answer, so the service may use either one.
+    private static Mock<IBaseRepository<Account, Guid>> OwnedAccountRepository(Guid accountId, int affectedCount)
+    {
+        var repoMock = new Mock<IBaseRepository<Account, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(accountId)).ReturnsAsync(new Account { Id = accountId });
+        repoMock.Setup(r => r.DeleteSoftAsync(accountId)).ReturnsAsync(affectedCount);
+        repoMock.Setup(r => r.DeleteSoftAsync(It.IsAny<Account>())).ReturnsAsync(affectedCount);
+        return repoMock;
+    }
+
+    private static Mock<IUnitOfWork> DeleteUnitOfWork(Mock<IBaseRepository<Account, Guid>> repoMock)
+    {
+        var unitOfWorkMock = new Mock<IUnitOfWork>();
+        unitOfWorkMock.Setup(u => u.Repository<Account, Guid>()).Returns(repoMock.Object);
+        unitOfWorkMock.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(Mock.Of<IDbContextTransaction>());
+        return unitOfWorkMock;
+    }
+
+    private static int SoftDeletes(Mock<IBaseRepository<Account, Guid>> repoMock) =>
+        repoMock.Invocations.Count(invocation =>
+            invocation.Method.Name == nameof(IBaseRepository<Account, Guid>.DeleteSoftAsync));
 }

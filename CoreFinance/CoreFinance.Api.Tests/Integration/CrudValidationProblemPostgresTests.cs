@@ -58,7 +58,8 @@ public sealed class CrudValidationProblemPostgresTests
         var before = await ReadAccountAsync(fixture, id);
         var validForm = new Dictionary<string, string>
         {
-            ["Id"] = id.ToString(), ["Name"] = "Edited account", ["Type"] = "Bank", ["Currency"] = "VND"
+            ["Id"] = id.ToString(), ["Name"] = "Edited account", ["Type"] = "Bank", ["Currency"] = "VND",
+            ["InitialBalance"] = "1000000", ["InitDate"] = BackendFinanceClient.PastInitDate
         };
         // Type is a string on the update DTO, so both cases reach the validator (NotEmpty, then defined-enum-name):
         // an empty value binds to null and an omitted field stays null.

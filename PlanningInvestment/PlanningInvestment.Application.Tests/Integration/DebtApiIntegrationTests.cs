@@ -1123,7 +1123,9 @@ internal sealed record DebtApiUser(Guid Id, HttpClient Debts, HttpClient Core)
 
     public async Task<Guid> CreateAccountAsync(string currency = "VND") => await CoreIdAsync("/api/Account", new Dictionary<string, string>
     {
-        ["Name"] = $"Ví {currency}", ["Type"] = "Bank", ["Currency"] = currency, ["InitialBalance"] = "1000000"
+        ["Name"] = $"Ví {currency}", ["Type"] = "Bank", ["Currency"] = currency, ["InitialBalance"] = "1000000",
+        // The tests write transactions on fixed past days, which an account starting today would reject.
+        ["InitDate"] = "2000-01-01"
     });
 
     public async Task<Guid> CreateCoreTransactionAsync(Guid accountId, decimal received = 0, decimal spent = 0,
