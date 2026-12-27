@@ -83,6 +83,7 @@ public static class ServiceExtensions
         services.AddSingleton(TimeProvider.System);
         services.AddScoped<BusinessCalendar>();
 
+        services.AddScoped<TransactionWriteGuard>();
         services.AddProxiedScoped<IAccountService, AccountService>();
         services.AddProxiedScoped<ITransactionService, TransactionService>();
         services.AddProxiedScoped<IRecurringTransactionTemplateService, RecurringTransactionTemplateService>();

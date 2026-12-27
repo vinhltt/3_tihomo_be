@@ -147,13 +147,13 @@ public partial class TransactionServiceTests
     }
 
     /// <summary>
-    ///     Verifies that UpdateAsync throws a NullReferenceException when the entity to update is not found in the repository.
-    ///     (EN)<br />
-    ///     Xác minh rằng UpdateAsync ném ra NullReferenceException khi không tìm thấy thực thể cần cập nhật trong repository.
-    ///     (VI)
+    ///     Verifies that UpdateAsync throws an EntityNotFoundException when the entity to update is not found in the
+    ///     repository. (EN)<br />
+    ///     Xác minh rằng UpdateAsync ném ra EntityNotFoundException khi không tìm thấy thực thể cần cập nhật trong
+    ///     repository. (VI)
     /// </summary>
     [Fact]
-    public async Task UpdateAsync_EntityNotFound_ThrowsNullReferenceException()
+    public async Task UpdateAsync_EntityNotFound_ThrowsEntityNotFoundException()
     {
         // Arrange
         var transactionId = Guid.CreateVersion7();
@@ -170,7 +170,7 @@ public partial class TransactionServiceTests
         // Act
         Func<Task> act = async () => await service.UpdateAsync(transactionId, updateRequest);
         // Assert
-        await act.Should().ThrowAsync<NullReferenceException>();
+        await act.Should().ThrowAsync<EntityNotFoundException>();
         repoMock.Verify(r => r.GetByIdAsync(transactionId), Times.Once);
         repoMock.Verify(r => r.UpdateAsync(It.IsAny<Transaction>()), Times.Never);
     }
@@ -220,10 +220,10 @@ public partial class TransactionServiceTests
     }
 
     /// <summary>
-    ///     Verifies that UpdateAsync rejects an invalid request before opening a transaction, reading the entity or
-    ///     writing to the repository. (EN)<br />
-    ///     Xác minh rằng UpdateAsync từ chối yêu cầu không hợp lệ trước khi mở giao dịch, đọc thực thể hoặc ghi vào
-    ///     repository. (VI)
+    ///     Verifies that UpdateAsync rejects an invalid request on an existing transaction without writing to the
+    ///     repository and rolls back the transaction. (EN)<br />
+    ///     Xác minh rằng UpdateAsync từ chối yêu cầu không hợp lệ trên giao dịch đang có mà không ghi vào repository và
+    ///     rollback giao dịch. (VI)
     /// </summary>
     [Theory]
     [InlineData(true, false, 0, 0, nameof(TransactionUpdateRequest.AccountId))]
@@ -244,8 +244,11 @@ public partial class TransactionServiceTests
             CategoryType = (CategoryType)categoryType
         };
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
+        var transactionMock = new Mock<IDbContextTransaction>();
+        unitOfWorkMock.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(transactionMock.Object);
         var loggerMock = new Mock<ILogger<TransactionService>>();
         var service = CreateService(_mapper, unitOfWorkMock.Object, loggerMock.Object);
 
@@ -255,8 +258,8 @@ public partial class TransactionServiceTests
         // Assert
         (await act.Should().ThrowAsync<ValidationException>())
             .Which.Errors.Should().Contain(error => error.PropertyName == invalidProperty);
-        unitOfWorkMock.Verify(u => u.BeginTransactionAsync(), Times.Never);
-        repoMock.Verify(r => r.GetByIdAsync(It.IsAny<Guid>()), Times.Never);
+        transactionMock.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+        transactionMock.Verify(t => t.RollbackAsync(It.IsAny<CancellationToken>()), Times.Once);
         repoMock.Verify(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 

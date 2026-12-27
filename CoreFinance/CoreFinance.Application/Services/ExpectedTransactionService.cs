@@ -2,6 +2,7 @@ using AutoMapper;
 using CoreFinance.Application.DTOs.ExpectedTransaction;
 using CoreFinance.Application.DTOs.Transaction;
 using CoreFinance.Application.Enums;
+using CoreFinance.Application.Exceptions;
 using CoreFinance.Application.Interfaces;
 using CoreFinance.Application.Services.Base;
 using CoreFinance.Application.Utilities;
@@ -482,6 +483,15 @@ public class ExpectedTransactionService(
         catch (UnauthorizedAccessException)
         {
             throw;
+        }
+        catch (TransactionBeforeInitDateException ex)
+        {
+            return Failure(id, ExpectedTransactionActionOutcome.Conflict, CoreFinanceErrorCodes.TransactionBeforeInitDate, ex.Message);
+        }
+        catch (ResourceLockTimeoutException)
+        {
+            logger.LogWarning("Account busy during expected transaction action {ExpectedTransactionId}", id);
+            return Failure(id, ExpectedTransactionActionOutcome.Conflict, CoreFinanceErrorCodes.AccountBusy, CoreFinanceMessages.AccountBusy);
         }
         catch (DbUpdateConcurrencyException ex)
         {

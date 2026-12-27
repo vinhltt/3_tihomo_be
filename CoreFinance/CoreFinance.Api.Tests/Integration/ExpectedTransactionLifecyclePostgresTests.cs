@@ -919,6 +919,7 @@ public sealed class ExpectedTransactionLifecyclePostgresTests
 
     private sealed record LockWaiter(int ProcessId, int[] Blockers);
 
+    // Payments of one account queue on its advisory lock before they can reach the row.
     private static async Task<List<LockWaiter>> WaitForWaitersAsync(Thm3PostgresFixture fixture,
         Func<List<LockWaiter>, bool> ready, IReadOnlyCollection<Task<HttpResponseMessage>> requests, bool updatesOnly = true)
     {
@@ -933,7 +934,8 @@ public sealed class ExpectedTransactionLifecyclePostgresTests
                 WHERE datname = current_database() AND pid <> pg_backend_pid()
                   AND state = 'active' AND wait_event_type = 'Lock'
                   AND (NOT @updates_only OR query ILIKE '%UPDATE expected_transactions%'
-                       OR query ILIKE '%UPDATE "expected_transactions"%')
+                       OR query ILIKE '%UPDATE "expected_transactions"%'
+                       OR query ILIKE '%pg_advisory_xact_lock%')
                 """, observer))
             {
                 command.CommandTimeout = 5;

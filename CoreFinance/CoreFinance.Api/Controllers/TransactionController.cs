@@ -1,4 +1,5 @@
 using CoreFinance.Api.Controllers.Base;
+using CoreFinance.Api.Infrastructures.Filters;
 using CoreFinance.Api.Middleware;
 using CoreFinance.Application.DTOs.Transaction;
 using CoreFinance.Application.Exceptions;
@@ -19,6 +20,7 @@ namespace CoreFinance.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/[controller]")]
+[TransactionWriteExceptionFilter]
 public class TransactionController(
     ILogger<TransactionController> logger,
     ITransactionService transactionService)
@@ -65,7 +67,7 @@ public class TransactionController(
         {
             return ConcurrencyConflict();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!TransactionWriteExceptionFilter.Handles(ex))
         {
             Logger.LogError(
                 "An error occurred while updating the entity with ID {Id} - ErrorType: {ErrorType} - StackTrace: {StackTrace}",

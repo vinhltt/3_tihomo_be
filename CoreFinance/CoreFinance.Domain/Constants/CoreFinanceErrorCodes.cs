@@ -165,4 +165,15 @@ public static class CoreFinanceErrorCodes
     ///     (VI) Version lịch đã có với nội dung khác, hoặc không lớn hơn version cao nhất đang lưu.
     /// </summary>
     public const string DebtScheduleVersionConflict = "debt_schedule_version_conflict";
+    /// <summary>
+    ///     (EN) A transaction write would fall before the InitDate of its account.<br />
+    ///     (VI) Thao tác ghi giao dịch rơi vào trước InitDate của account.
+    /// </summary>
+    public const string TransactionBeforeInitDate = "transaction_before_init_date";
+    /// <summary>
+    ///     (EN) Another write holds the account for longer than the wait limit; nothing was written and the call can be
+    ///     retried.<br />
+    ///     (VI) Thao tác ghi khác giữ account lâu hơn giới hạn chờ; không ghi gì và có thể gọi lại.
+    /// </summary>
+    public const string AccountBusy = "account_busy";
 }

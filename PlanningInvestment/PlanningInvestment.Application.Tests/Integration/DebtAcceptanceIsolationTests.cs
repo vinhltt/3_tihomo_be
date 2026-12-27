@@ -155,7 +155,7 @@ public class DebtAcceptanceIsolationTests
                  {
                      ("spentAmount", "1"), ("revenueAmount", "1"), ("accountId", (await user.CreateAccountAsync()).ToString()),
                      ("transactionDate", stored.GetProperty("transactionDate").GetDateTime().AddSeconds(1).ToString("O", CultureInfo.InvariantCulture)),
-                     ("userId", Guid.NewGuid().ToString()), ("deleted", "x")
+                     ("deleted", "x")
                  })
         {
             var refused = await PutAsync(user, stored, field, value);
@@ -165,6 +165,10 @@ public class DebtAcceptanceIsolationTests
         (await CoreAsync(user, HttpMethod.Delete, $"/api/Transaction/{transaction}")).ShouldBeRefused(HttpStatusCode.Conflict, Locked);
         (await CoreStateAsync(user)).Should().Be(row);
 
+        // The owner comes from the sign-in, so another user's id in the form changes nothing.
+        (await PutAsync(user, stored, "userId", Guid.NewGuid().ToString())).Status.Should().Be(HttpStatusCode.OK, "the owner in the form is ignored");
+        (await user.QueryCoreAsync($"SELECT user_id FROM transactions WHERE id = '{transaction}'", reader => reader.GetGuid(0)))
+            .Should().Equal(user.Id);
         (await PutAsync(user, stored, "description", "Edited")).Status.Should().Be(HttpStatusCode.OK, "the description is not locked");
         var balance = (await user.GetAsync($"/{debt}")).Body.Number("currentBalance");
 

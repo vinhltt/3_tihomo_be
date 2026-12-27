@@ -136,7 +136,10 @@ public partial class ExpectedTransactionServiceTests
             UnitOfWork.Setup(u => u.Repository<RecurringTransactionTemplate, Guid>()).Returns(TemplateRepository.Object);
             UnitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(ActualRepository.Object);
             UnitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
+            var transactionIsOpen = false;
+            UnitOfWork.SetupGet(u => u.HasActiveTransaction).Returns(() => transactionIsOpen);
             UnitOfWork.Setup(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()))
+                .Callback(() => transactionIsOpen = true)
                 .ReturnsAsync(Transaction.Object);
             Transaction.Setup(t => t.CommitAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
             Transaction.Setup(t => t.RollbackAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
@@ -144,7 +147,7 @@ public partial class ExpectedTransactionServiceTests
 
             transactionService ??= new TransactionService(mapper, UnitOfWork.Object,
                 new Mock<ILogger<TransactionService>>().Object, new CreateTransactionRequestValidator(),
-                new UpdateTransactionRequestValidator());
+                new UpdateTransactionRequestValidator(), new TransactionWriteGuard(UnitOfWork.Object));
             Service = new ExpectedTransactionService(mapper, UnitOfWork.Object,
                 new Mock<ILogger<ExpectedTransactionService>>().Object, transactionService,
                 new BusinessCalendar(new FixedTimeProvider(utcNow ?? ClockInstant)),

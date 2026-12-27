@@ -1,4 +1,5 @@
 using CoreFinance.Application.DTOs.DebtIntegration;
+using CoreFinance.Application.Exceptions;
 using CoreFinance.Application.Interfaces;
 using CoreFinance.Application.Utilities;
 using CoreFinance.Domain.BaseRepositories;
@@ -269,6 +270,16 @@ internal static class DebtWriteExtensions
         catch (Exception ex) when (ex is ValidationException or UnauthorizedAccessException)
         {
             throw;
+        }
+        catch (TransactionBeforeInitDateException ex)
+        {
+            return DebtIntegrationResult<T>.Failure(Outcome.Conflict, CoreFinanceErrorCodes.TransactionBeforeInitDate, ex.Message);
+        }
+        catch (ResourceLockTimeoutException)
+        {
+            // The caller treats a concurrency conflict as temporary, which a busy account is.
+            logger.LogWarning("Account busy during debt write {DebtId}", debtId);
+            return DebtIntegrationResult<T>.Failure(Outcome.Conflict, CoreFinanceErrorCodes.ConcurrencyConflict, CoreFinanceMessages.AccountBusy);
         }
         catch (DbUpdateConcurrencyException ex)
         {

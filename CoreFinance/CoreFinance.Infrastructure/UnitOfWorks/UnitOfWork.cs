@@ -57,6 +57,9 @@ public class UnitOfWork<TContext>(
     }
 
     /// <inheritdoc />
+    public bool HasActiveTransaction => context.Database.CurrentTransaction != null;
+
+    /// <inheritdoc />
     public async Task AcquireOwnerResourceLockAsync(string resource, Guid resourceId,
         CancellationToken cancellationToken = default)
     {
@@ -67,6 +70,29 @@ public class UnitOfWork<TContext>(
         var key = $"{resource}:{ownerId:N}:{resourceId:N}";
         await context.Database.ExecuteSqlAsync(
             $"SELECT pg_advisory_xact_lock(hashtextextended({key}, 0))", cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task AcquireOwnerResourceLockAsync(string resource, Guid resourceId, TimeSpan lockTimeout,
+        CancellationToken cancellationToken = default)
+    {
+        // Only the EF InMemory test hosts are not relational: they have neither locks nor transactions.
+        if (!context.Database.IsRelational()) return;
+
+        var limit = $"{(long)lockTimeout.TotalMilliseconds}ms";
+        await context.Database.ExecuteSqlAsync($"SELECT set_config('lock_timeout', {limit}, true)", cancellationToken);
+        try
+        {
+            await AcquireOwnerResourceLockAsync(resource, resourceId, cancellationToken);
+        }
+        // The provider's execution strategy may wrap the PostgreSQL error, so look at the root cause.
+        catch (Exception ex) when (ex.GetBaseException() is PostgresException
+               { SqlState: PostgresErrorCodes.LockNotAvailable })
+        {
+            throw new ResourceLockTimeoutException(ex);
+        }
+
+        await context.Database.ExecuteSqlRawAsync("SET LOCAL lock_timeout TO DEFAULT", cancellationToken);
     }
 
     /// <summary>

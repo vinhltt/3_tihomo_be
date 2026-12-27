@@ -280,14 +280,23 @@ public class LogPrivacyTests
     [Fact]
     public async Task FailedTransactionUpdate_ShouldLogErrorTypeAndStackOnly()
     {
-        await using var host = new LogPrivacyHost();
+        var marker = Marker();
+        // No request reaches a server error through the real service here, so the update itself is made to fail.
+        await using var host = new LogPrivacyHost(services => services.Replace(
+            ServiceDescriptor.Scoped<ITransactionService>(_ =>
+            {
+                var service = DispatchProxy.Create<ITransactionService, StubService>();
+                ((StubService)(object)service).Handler = () => throw new InvalidOperationException(marker);
+                return service;
+            })));
         var transactionId = Guid.CreateVersion7();
 
         await SendAsync(host, HttpMethod.Put, $"/api/Transaction/{transactionId}",
             TransactionForm(Guid.CreateVersion7(), "Unknown transaction", "none", transactionId),
             HttpStatusCode.InternalServerError);
 
-        AssertErrorDetail(SingleErrorLog<TransactionController>(host), typeof(EntityNotFoundException));
+        AssertErrorDetail(SingleErrorLog<TransactionController>(host), typeof(InvalidOperationException));
+        AssertNoLeaks(host, ("exception message", marker));
     }
 
     /// <summary>
@@ -428,8 +437,8 @@ public class LogPrivacyTests
         await using var host = new LogPrivacyHost(services =>
             services.Replace(ServiceDescriptor.Scoped<IExpectedTransactionService>(_ =>
             {
-                var service = DispatchProxy.Create<IExpectedTransactionService, StubAccountService>();
-                ((StubAccountService)(object)service).Handler = () => throw new InvalidOperationException(marker);
+                var service = DispatchProxy.Create<IExpectedTransactionService, StubService>();
+                ((StubService)(object)service).Handler = () => throw new InvalidOperationException(marker);
                 return service;
             })));
         using var client = host.CreateClient();
@@ -703,7 +712,7 @@ public class LogPrivacyTests
     ///     (EN) Stands in for the account service and runs the given handler for every call.<br />
     ///     (VI) Thay cho account service và chạy handler cho trước ở mọi lời gọi.
     /// </summary>
-    public class StubAccountService : DispatchProxy
+    public class StubService : DispatchProxy
     {
         public Func<object?> Handler { get; set; } = () => null;
 
@@ -714,8 +723,8 @@ public class LogPrivacyTests
     private static LogPrivacyHost HostWithAccountSelections(Func<IServiceProvider, Func<object?>> createHandler) =>
         new(services => services.Replace(ServiceDescriptor.Scoped<IAccountService>(provider =>
         {
-            var service = DispatchProxy.Create<IAccountService, StubAccountService>();
-            ((StubAccountService)(object)service).Handler = createHandler(provider);
+            var service = DispatchProxy.Create<IAccountService, StubService>();
+            ((StubService)(object)service).Handler = createHandler(provider);
             return service;
         })));
 

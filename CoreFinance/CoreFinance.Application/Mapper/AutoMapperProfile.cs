@@ -25,9 +25,10 @@ public class AutoMapperProfile : Profile
         CreateMap<Account, AccountViewModel>().ReverseMap();
         CreateMap<Account, AccountSelectionViewModel>().ReverseMap();
         CreateMap<Transaction, TransactionCreateRequest>().ReverseMap();
-        // The owner comes from the stored row, never from the update form.
+        // The owner comes from the stored row, never from the update form. An omitted No keeps the stored one.
         CreateMap<Transaction, TransactionUpdateRequest>().ReverseMap()
-            .ForMember(dest => dest.UserId, opt => opt.Ignore());
+            .ForMember(dest => dest.UserId, opt => opt.Ignore())
+            .ForMember(dest => dest.No, opt => opt.Condition(src => src.No.HasValue));
         // Debt flags are null for ordinary rows so their payload omits them; JSON drops only null.
         CreateMap<Transaction, TransactionViewModel>()
             .ForMember(dest => dest.DebtLinkPermanent,
