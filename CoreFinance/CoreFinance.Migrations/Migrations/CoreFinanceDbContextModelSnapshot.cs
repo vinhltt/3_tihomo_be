@@ -61,6 +61,10 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("current_balance");
 
+                    b.Property<DateOnly?>("InitDate")
+                        .HasColumnType("date")
+                        .HasColumnName("init_date");
+
                     b.Property<decimal>("InitialBalance")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("initial_balance");

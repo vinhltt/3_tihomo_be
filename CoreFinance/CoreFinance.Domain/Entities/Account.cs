@@ -45,6 +45,12 @@ public class Account : UserOwnedEntity<Guid>
     public decimal InitialBalance { get; set; }
 
     /// <summary>
+    ///     Business date (UTC+7) on which the account starts; null until existing data is made mandatory (EN)<br />
+    ///     Ngày nghiệp vụ (UTC+7) account bắt đầu; cho phép null cho tới khi dữ liệu cũ bị bắt buộc có giá trị (VI)
+    /// </summary>
+    public DateOnly? InitDate { get; set; }
+
+    /// <summary>
     ///     Current balance of the account (EN)
     ///     Số dư hiện tại của tài khoản (VI)
     /// </summary>
