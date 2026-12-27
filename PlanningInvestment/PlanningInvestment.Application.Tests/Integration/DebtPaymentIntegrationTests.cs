@@ -99,6 +99,35 @@ public class DebtPaymentIntegrationTests
         await ShouldBeAsync(user, debt, "Active", "None", 1000m);
     }
 
+    [Theory]
+    [InlineData("Borrow", "PersonalLoan")]
+    [InlineData("Lend", "PersonalLending")]
+    public async Task Create_Should_Leave_No_Waiting_Payment_When_The_Date_Is_Before_The_Start_Of_The_Account(string direction, string type)
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync(initDate: "2026-02-03");
+        var debt = await NewDebtAsync(user, 1000m, direction: direction, type: type);
+        var body = NewPayment(account, 100m).With("paymentDate", "2026-02-02");
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var refusal = await PayAsync(user, debt, body);
+            refusal.ShouldBeRefused(HttpStatusCode.Conflict, "transaction_before_init_date", "the refused attempt left no row behind its key");
+            refusal.Body.Text("message").Should().Contain("2026-02-03");
+        }
+
+        (await world.Fixture.ScalarAsync<long>("SELECT count(*) FROM debt_payments")).Should().Be(0);
+        (await user.GetAsync($"/{debt}")).Body.Flag("hasPendingPayments").Should().BeFalse();
+        (await user.CoreRowsAsync()).Should().BeEmpty();
+        await ShouldBeAsync(user, debt, "Active", "None", 1000m);
+
+        var corrected = await PaidAsync(user, debt, body.With("paymentDate", "2026-02-03"));
+        corrected.Text("status").Should().Be("Applied", "the first day of the account is allowed, and the key is free again");
+        (await user.CoreRowsAsync()).Should().ContainSingle().Which.Day.Should().Be("2026-02-03");
+        await ShouldBeAsync(user, debt, "Active", "None", 900m);
+    }
+
     public static TheoryData<string, string> InvalidCreates() => new()
     {
         { "principal", "-1" }, { "principal", "0.001" }, { "principal", "10000000000000000" }, { "principal", "1e40" },
