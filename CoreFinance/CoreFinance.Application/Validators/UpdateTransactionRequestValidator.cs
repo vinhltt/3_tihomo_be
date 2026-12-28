@@ -21,5 +21,9 @@ public class UpdateTransactionRequestValidator : AbstractValidator<TransactionUp
         RuleFor(x => x.RevenueAmount).GreaterThanOrEqualTo(0);
         RuleFor(x => x.SpentAmount).GreaterThanOrEqualTo(0);
         RuleFor(x => x.CategoryType).IsInEnum();
+        RuleFor(x => x.BalanceManual).InclusiveBetween(-CreateTransactionRequestValidator.MaxStoredBalance,
+            CreateTransactionRequestValidator.MaxStoredBalance);
+        RuleFor(x => x.BalanceBank).InclusiveBetween(-CreateTransactionRequestValidator.MaxStoredBalance,
+            CreateTransactionRequestValidator.MaxStoredBalance);
     }
 }

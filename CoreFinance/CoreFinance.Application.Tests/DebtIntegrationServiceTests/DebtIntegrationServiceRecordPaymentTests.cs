@@ -68,8 +68,8 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
 
     /// <summary>
     ///     (EN) Mode create writes one transaction on the side of the direction (borrow spends, lend receives) with the
-    ///     sum of principal and interest, a zero balance, the debt link columns, and the creation reference.<br />
-    ///     (VI) Mode create ghi một giao dịch đúng phía của chiều (đi vay chi, cho vay thu) với tổng gốc và lãi, số dư 0,
+    ///     sum of principal and interest, an empty balance, the debt link columns, and the creation reference.<br />
+    ///     (VI) Mode create ghi một giao dịch đúng phía của chiều (đi vay chi, cho vay thu) với tổng gốc và lãi, số dư trống,
     ///     các cột liên kết nợ và tham chiếu tạo.
     /// </summary>
     [Theory]
@@ -91,7 +91,7 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
         created.RevenueAmount.Should().Be(revenue);
         created.CategoryType.Should().Be(category);
         created.CategorySummary.Should().Be("Debt");
-        created.Balance.Should().Be(0m);
+        created.Balance.Should().BeNull();
         created.AccountId.Should().Be(AccountId);
         created.TransactionDate.Should().Be(new DateTime(2026, 11, 23));
         created.Description.Should().Be("Car loan");
@@ -679,7 +679,7 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
         created.SpentAmount.Should().Be(spent);
         created.RevenueAmount.Should().Be(revenue);
         created.CategoryType.Should().Be(category);
-        created.Balance.Should().Be(0m);
+        created.Balance.Should().BeNull();
         created.DebtId.Should().Be(DebtId);
         created.DebtLinkId.Should().Be(DebtId);
         created.DebtLinkKind.Should().Be(DebtLinkKind.Disbursement);

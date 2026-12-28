@@ -84,7 +84,7 @@ public sealed class DebtIntegrationPostgresTests
         created.DebtCreationRef.Should().Be(paymentId);
         AssertLinked(created, world.DebtId, paymentId, DebtLinkKind.Payment, "the one transaction");
         created.SpentAmount.Should().Be(850m);
-        created.Balance.Should().Be(0m);
+        created.Balance.Should().BeNull();
         var period = await PeriodAsync(world.Fixture, installmentId);
         period.Status.Should().Be(ExpectedTransactionStatus.Confirmed);
         period.ActualTransactionId.Should().Be(created.Id);
@@ -471,7 +471,7 @@ public sealed class DebtIntegrationPostgresTests
         row.RevenueAmount.Should().Be(5000m);
         row.SpentAmount.Should().Be(0m);
         row.CategoryType.Should().Be(CategoryType.Income);
-        row.Balance.Should().Be(0m);
+        row.Balance.Should().BeNull();
         row.TransactionDate.Should().Be(new DateTime(2026, 11, 20));
         AssertLinked(row, world.DebtId, world.DebtId, DebtLinkKind.Disbursement, "disbursement");
         row.DebtCreationRef.Should().Be(world.DebtId);

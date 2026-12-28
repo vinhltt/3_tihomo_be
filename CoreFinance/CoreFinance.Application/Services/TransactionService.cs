@@ -108,21 +108,11 @@ public class TransactionService(
         ValidateCreate(request);
         TransactionWriteGuard.EnsureNotBeforeInitDate(account, request.TransactionDate);
 
-        //var calculatedBalance = await CalculateBalanceForTransactionAsync(
-        //    request.AccountId,
-        //    request.TransactionDate,
-        //    request.RevenueAmount,
-        //    request.SpentAmount);
-        //request.Balance = calculatedBalance;
-
         var entity = Mapper.Map<Transaction>(request);
         entity.No ??= await writeGuard.NextNoAsync(request.AccountId, request.TransactionDate);
 
         await _unitOfWork.Repository<Transaction, Guid>().CreateAsync(entity);
         await _unitOfWork.SaveChangesAsync();
-
-        // Recalculate subsequent transactions if balance was provided
-        //await RecalculateSubsequentBalancesAsync(request.AccountId, request.TransactionDate);
 
         return Mapper.Map<TransactionViewModel>(entity);
     }
@@ -255,80 +245,5 @@ public class TransactionService(
     {
         if (entity.DebtLinkId != null)
             throw new DebtLinkedTransactionLockedException(entity.DebtLinkKind, entity.DebtLinkPermanent);
-    }
-
-    /// <summary>
-    ///     (EN) Calculates balance for a transaction based on previous transactions.<br />
-    ///     (VI) Tính toán số dư cho giao dịch dựa trên các giao dịch trước đó.
-    /// </summary>
-    /// <param name="accountId">The account ID.</param>
-    /// <param name="transactionDate">The transaction date.</param>
-    /// <param name="revenueAmount">The revenue amount.</param>
-    /// <param name="spentAmount">The spent amount.</param>
-    /// <returns>The calculated balance or null if cannot be calculated.</returns>
-    private async Task<decimal> CalculateBalanceForTransactionAsync(
-        Guid accountId,
-        DateTime transactionDate,
-        decimal revenueAmount,
-        decimal spentAmount)
-    {
-        try
-        {
-            // Find the most recent transaction before the current transaction date for the same account
-            var previousTransaction = await _unitOfWork.Repository<Transaction, Guid>()
-                .GetNoTrackingEntities()
-                .Where(t => t.AccountId == accountId && t.TransactionDate < transactionDate)
-                .OrderByDescending(t => t.TransactionDate)
-                .FirstOrDefaultAsync();
-
-            if (previousTransaction == null)
-            {
-                logger.LogWarning("No previous transaction with balance found for account {AccountId}", accountId);
-                return 0;
-            }
-
-            // Calculate new balance: previous balance + revenue - spent
-            var calculatedBalance = previousTransaction.Balance + revenueAmount - spentAmount;
-
-            logger.LogInformation("Balance calculated for account {AccountId}", accountId);
-            return calculatedBalance;
-        }
-        catch (Exception ex)
-        {
-            logger.LogError(ex, "Error calculating balance for account {AccountId}", accountId);
-            return 0;
-        }
-    }
-
-    /// <summary>
-    ///     (EN) Recalculates balances for all transactions after a given date for an account.<br />
-    ///     (VI) Tính lại số dư cho tất cả giao dịch sau một ngày nhất định của tài khoản.
-    /// </summary>
-    /// <param name="accountId">The account ID.</param>
-    /// <param name="fromDate">The date from which to recalculate.</param>
-    private async Task RecalculateSubsequentBalancesAsync(Guid accountId, DateTime fromDate)
-    {
-        var subsequentTransactions = await _unitOfWork.Repository<Transaction, Guid>()
-            .GetNoTrackingEntities()
-            .Where(t => t.AccountId == accountId && t.TransactionDate > fromDate)
-            .OrderBy(t => t.TransactionDate)
-            .ToListAsync();
-
-        foreach (var transaction in subsequentTransactions)
-        {
-            var calculatedBalance = await CalculateBalanceForTransactionAsync(
-                accountId,
-                transaction.TransactionDate,
-                transaction.RevenueAmount,
-                transaction.SpentAmount);
-            // Update the transaction entity directly
-            var entityToUpdate = await _unitOfWork.Repository<Transaction, Guid>().GetByIdAsync(transaction.Id);
-            if (entityToUpdate == null)
-                continue;
-            entityToUpdate.Balance = calculatedBalance;
-            await _unitOfWork.Repository<Transaction, Guid>().UpdateAsync(entityToUpdate);
-        }
-
-        await _unitOfWork.SaveChangesAsync();
     }
 }

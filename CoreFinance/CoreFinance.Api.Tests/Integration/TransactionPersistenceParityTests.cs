@@ -33,7 +33,7 @@ public class TransactionPersistenceParityTests
         row["user_id"].Should().Be(api.UserId, "POST overrides a request UserId with the token claim");
         row["revenue_amount"].Should().Be(0m);
         row["spent_amount"].Should().Be(45000m);
-        row["balance"].Should().Be(955000m);
+        row["balance"].Should().BeNull("only the system writes the balance");
         row["transaction_date"].Should().Be(new DateTime(2026, 10, 1, 0, 0, 0));
         row["description"].Should().Be("Coffee characterization");
         row["is_deleted"].Should().BeNull();
@@ -43,6 +43,6 @@ public class TransactionPersistenceParityTests
         using var doc = JsonDocument.Parse(await read.Content.ReadAsStringAsync());
         doc.RootElement.GetProperty("userId").GetGuid().Should().Be(api.UserId);
         doc.RootElement.GetProperty("spentAmount").GetDecimal().Should().Be(45000m);
-        doc.RootElement.GetProperty("balance").GetDecimal().Should().Be(955000m);
+        doc.RootElement.TryGetProperty("balance", out _).Should().BeFalse("an empty balance is left out");
     }
 }

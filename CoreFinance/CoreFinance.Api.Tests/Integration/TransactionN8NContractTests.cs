@@ -602,7 +602,7 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
         transaction.Should().NotBeNull();
         transaction!.Description.Should().Be(request.Description);
         transaction.TransactionCode.Should().Be(request.TransactionCode);
-        transaction.Balance.Should().Be(request.Balance);
+        transaction.Balance.Should().BeNull("only the system writes the balance");
         transaction.SyncMisa.Should().Be(request.SyncMisa);
         transaction.Vn.Should().Be(request.Vn);
         transaction.Group.Should().Be(request.Group);

@@ -44,12 +44,25 @@ public class Transaction : UserOwnedEntity<Guid>
     public string? Description { get; set; }
 
     /// <summary>
-    ///     Balance after transaction (EN)
-    ///     Số dư sau giao dịch (VI)
+    ///     Balance after transaction, written only by the system; null until computed (EN)<br />
+    ///     Số dư sau giao dịch, chỉ hệ thống ghi; null là chưa tính (VI)
     /// </summary>
-    [Required]
     [Column(TypeName = "decimal(18,2)")]
-    public decimal Balance { get; set; }
+    public decimal? Balance { get; set; }
+
+    /// <summary>
+    ///     Provisional balance calculated by the user or the client (EN)<br />
+    ///     Số dư tạm do người dùng hoặc client tự tính (VI)
+    /// </summary>
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? BalanceManual { get; set; }
+
+    /// <summary>
+    ///     Balance on the bank statement (EN)<br />
+    ///     Số dư trên sao kê ngân hàng (VI)
+    /// </summary>
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? BalanceBank { get; set; }
 
     /// <summary>
     ///     Balance compared to app notification (EN)<br />
