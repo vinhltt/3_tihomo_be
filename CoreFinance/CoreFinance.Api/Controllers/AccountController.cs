@@ -25,7 +25,8 @@ namespace CoreFinance.Api.Controllers;
 [TransactionWriteExceptionFilter]
 public class AccountController(
     ILogger<AccountController> logger,
-    IAccountService accountService)
+    IAccountService accountService,
+    IBalanceRecalculationService balanceRecalculationService)
     : CrudController<Account, AccountCreateRequest,
         AccountUpdateRequest, AccountViewModel, Guid>(logger,
         accountService)
@@ -83,6 +84,43 @@ public class AccountController(
             return StatusCode(StatusCodes.Status500InternalServerError);
         }
     }
+
+    /// <summary>
+    ///     (EN) Requests a recalculation of the account balances from one of its transactions. Answers at once with 202
+    ///     {status}; the background job starts without waiting for the quiet time. Answers 404 {code,message} when the account
+    ///     or the transaction cannot be reached, 409 {code,message} when recalculation is switched off or the account is
+    ///     busy.<br />
+    ///     (VI) Yêu cầu tính lại số dư của account từ một giao dịch của nó. Trả ngay 202 {status}; job nền chạy không chờ
+    ///     khoảng lặng. Trả 404 {code,message} khi không tới được account hoặc giao dịch, 409 {code,message} khi việc tính lại
+    ///     đang tắt hoặc account đang bận.
+    /// </summary>
+    /// <param name="id">(EN) The account.<br />(VI) Account.</param>
+    /// <param name="transactionId">
+    ///     (EN) The transaction of the account to recalculate from.<br />(VI) Giao dịch của account để tính lại từ đó.
+    /// </param>
+    /// <param name="cancellationToken">(EN) Cancels the request.<br />(VI) Hủy yêu cầu.</param>
+    [HttpPost("{id}/recalculate-balance/{transactionId}")]
+    [ProducesResponseType(typeof(AccountBalanceStatusResponse), StatusCodes.Status202Accepted)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult<AccountBalanceStatusResponse>> RecalculateBalanceAsync(Guid id, Guid transactionId,
+        CancellationToken cancellationToken) =>
+        Accepted(await balanceRecalculationService.RequestRecalculationAsync(id, transactionId, cancellationToken));
+
+    /// <summary>
+    ///     (EN) Gets the balance recalculation status of an account: UpToDate, Pending or Error. It also works with
+    ///     recalculation switched off, and then a written account stays Pending.<br />
+    ///     (VI) Lấy trạng thái tính lại số dư của account: UpToDate, Pending hoặc Error. Vẫn đọc được khi việc tính lại đang
+    ///     tắt, và khi đó account đã có lần ghi ở mãi trạng thái Pending.
+    /// </summary>
+    /// <param name="id">(EN) The account.<br />(VI) Account.</param>
+    /// <param name="cancellationToken">(EN) Cancels the read.<br />(VI) Hủy thao tác đọc.</param>
+    [HttpGet("{id}/balance-status")]
+    [ProducesResponseType(typeof(AccountBalanceStatusResponse), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    public async Task<ActionResult<AccountBalanceStatusResponse>> GetBalanceStatusAsync(Guid id,
+        CancellationToken cancellationToken) =>
+        Ok(await balanceRecalculationService.GetStatusAsync(id, cancellationToken));
 
     /// <summary>
     ///     (EN) Gets an account by its unique code identifier.<br />

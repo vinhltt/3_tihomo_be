@@ -262,6 +262,9 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
+            // Program reads this before ConfigureAppConfiguration applies. Every live host prints every span of the process
+            // to the console, and the runner keeps that output in memory until the TRX logger fails.
+            builder.UseSetting("OtelSettings:TracesSamplerArg", "0");
             builder.ConfigureAppConfiguration((_, configuration) =>
                 configuration.AddInMemoryCollection(new Dictionary<string, string?>
                 {

@@ -107,12 +107,13 @@ public class TransactionWriteGuard(IUnitOfWork unitOfWork, TimeProvider timeProv
     }
 
     /// <summary>
-    ///     (EN) Marks the balances of the account for recalculation from a position, due ten seconds from now, and saves the
-    ///     mark in the current database transaction. An earlier position of a pending or failed mark is kept. Call it while
-    ///     holding the account lock. A null or empty account id is skipped.<br />
-    ///     (VI) Đánh dấu cần tính lại số dư của account từ một vị trí, đến hạn sau mười giây, và lưu dấu trong transaction cơ
-    ///     sở dữ liệu hiện tại. Vị trí sớm hơn của dấu đang chờ hoặc lỗi được giữ. Gọi khi đang giữ khóa account. Id account
-    ///     null hoặc rỗng được bỏ qua.
+    ///     (EN) Marks the balances of the account for recalculation from a position, due ten seconds from now unless
+    ///     <paramref name="dueNow" /> is set, and saves the mark in the current database transaction. An earlier position of a
+    ///     pending or failed mark is kept and its failures are cleared. Call it while holding the account lock. A null or
+    ///     empty account id is skipped.<br />
+    ///     (VI) Đánh dấu cần tính lại số dư của account từ một vị trí, đến hạn sau mười giây trừ khi bật
+    ///     <paramref name="dueNow" />, và lưu dấu trong transaction cơ sở dữ liệu hiện tại. Vị trí sớm hơn của dấu đang chờ
+    ///     hoặc lỗi được giữ và số lần lỗi được xóa. Gọi khi đang giữ khóa account. Id account null hoặc rỗng được bỏ qua.
     /// </summary>
     /// <param name="accountId">(EN) The account whose balances are stale.<br />(VI) Account có số dư đã cũ.</param>
     /// <param name="from">
@@ -120,14 +121,18 @@ public class TransactionWriteGuard(IUnitOfWork unitOfWork, TimeProvider timeProv
     ///     (VI) Ngày của giao dịch sớm nhất bị đổi; null nghĩa là từ dòng đầu.
     /// </param>
     /// <param name="cancellationToken">(EN) Cancels the write.<br />(VI) Hủy thao tác ghi.</param>
+    /// <param name="dueNow">
+    ///     (EN) Due at once, for a recalculation the user asked for.<br />
+    ///     (VI) Đến hạn ngay, cho lần tính lại do người dùng yêu cầu.
+    /// </param>
     public async Task MarkForRecalculationAsync(Guid? accountId, DateTime? from,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default, bool dueNow = false)
     {
         if (accountId is not { } id || id == Guid.Empty) return;
         var marks = unitOfWork.Repository<AccountBalanceState, Guid>();
         var mark = await marks.GetQueryableTable()
             .SingleOrDefaultAsync(state => state.AccountId == id, cancellationToken);
-        var dueAt = timeProvider.GetUtcNow().UtcDateTime + RecalculationQuietTime;
+        var dueAt = timeProvider.GetUtcNow().UtcDateTime + (dueNow ? TimeSpan.Zero : RecalculationQuietTime);
 
         if (mark == null)
         {

@@ -1,10 +1,13 @@
+using CoreFinance.Application.DTOs.Account;
+
 namespace CoreFinance.Application.Interfaces;
 
 /// <summary>
-///     (EN) Runs one recalculation mark of the current owner: the calculation itself or the record of its failure. Each
-///     call uses its own database transaction under the account lock.<br />
-///     (VI) Chạy một dấu tính lại của owner hiện tại: việc tính hoặc việc ghi nhận lỗi của nó. Mỗi lời gọi dùng một
-///     transaction cơ sở dữ liệu riêng dưới khóa account.
+///     (EN) Balance recalculation of the accounts of the current owner: running a mark (the calculation itself or the
+///     record of its failure), requesting a recalculation and reading its status. Every write uses its own database
+///     transaction under the account lock.<br />
+///     (VI) Tính lại số dư các account của owner hiện tại: chạy một dấu (việc tính hoặc việc ghi nhận lỗi của nó), yêu cầu
+///     tính lại và đọc trạng thái. Mỗi thao tác ghi dùng một transaction cơ sở dữ liệu riêng dưới khóa account.
 /// </summary>
 public interface IBalanceRecalculationService
 {
@@ -33,4 +36,49 @@ public interface IBalanceRecalculationService
     /// <param name="dueAt">(EN) The due time of the failed run.<br />(VI) Thời điểm đến hạn của lượt tính lỗi.</param>
     /// <param name="cancellationToken">(EN) Cancels the write.<br />(VI) Hủy thao tác ghi.</param>
     Task RecordFailureAsync(Guid accountId, DateTime dueAt, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    ///     (EN) Marks the account for recalculation from one of its transactions, due now without the quiet time, and
+    ///     returns without calculating. An earlier position of an unfinished mark is kept and its failures are cleared, so a
+    ///     stopped account runs again. A soft-deleted account of the owner is accepted.<br />
+    ///     (VI) Đánh dấu account cần tính lại từ một giao dịch của nó, đến hạn ngay không chờ khoảng lặng, và trả về mà chưa
+    ///     tính. Vị trí sớm hơn của dấu chưa xong được giữ và số lần lỗi được xóa, nên account đã dừng được chạy lại. Chấp
+    ///     nhận account đã xóa mềm của owner.
+    /// </summary>
+    /// <param name="accountId">(EN) The account to recalculate.<br />(VI) Account cần tính lại.</param>
+    /// <param name="transactionId">
+    ///     (EN) A transaction of that account; its date is the position.<br />
+    ///     (VI) Một giao dịch của account đó; ngày của nó là vị trí.
+    /// </param>
+    /// <param name="cancellationToken">(EN) Cancels the request.<br />(VI) Hủy yêu cầu.</param>
+    /// <returns>(EN) The status after the request, Pending.<br />(VI) Trạng thái sau yêu cầu, Pending.</returns>
+    /// <exception cref="Shared.Contracts.Exceptions.EntityNotFoundException">
+    ///     (EN) The account or the transaction is missing or foreign, or the transaction is deleted or belongs to another
+    ///     account; the cases are not told apart.<br />
+    ///     (VI) Account hoặc giao dịch không tồn tại hoặc của người khác, hoặc giao dịch đã xóa hay thuộc account khác; các
+    ///     trường hợp không phân biệt.
+    /// </exception>
+    /// <exception cref="CoreFinance.Application.Exceptions.BalanceRecalculationDisabledException">
+    ///     (EN) Recalculation is switched off; the mark is unchanged.<br />(VI) Việc tính lại đang tắt; dấu không đổi.
+    /// </exception>
+    /// <exception cref="CoreFinance.Domain.UnitOfWorks.ResourceLockTimeoutException">
+    ///     (EN) The account lock was not granted in time; nothing was written.<br />
+    ///     (VI) Không lấy được khóa account kịp giờ; không có gì được ghi.
+    /// </exception>
+    Task<AccountBalanceStatusResponse> RequestRecalculationAsync(Guid accountId, Guid transactionId,
+        CancellationToken cancellationToken = default);
+
+    /// <summary>
+    ///     (EN) Reads the recalculation status of an account, a soft-deleted one included; an account without a mark is
+    ///     UpToDate. It works with recalculation switched off, and then a written account stays Pending.<br />
+    ///     (VI) Đọc trạng thái tính lại của một account, kể cả account đã xóa mềm; account không có dấu là UpToDate. Vẫn đọc
+    ///     được khi việc tính lại đang tắt, và khi đó account đã có lần ghi ở mãi trạng thái Pending.
+    /// </summary>
+    /// <param name="accountId">(EN) The account to read.<br />(VI) Account cần đọc.</param>
+    /// <param name="cancellationToken">(EN) Cancels the read.<br />(VI) Hủy thao tác đọc.</param>
+    /// <returns>(EN) The status of the account.<br />(VI) Trạng thái của account.</returns>
+    /// <exception cref="Shared.Contracts.Exceptions.EntityNotFoundException">
+    ///     (EN) The account is missing or foreign.<br />(VI) Account không tồn tại hoặc của người khác.
+    /// </exception>
+    Task<AccountBalanceStatusResponse> GetStatusAsync(Guid accountId, CancellationToken cancellationToken = default);
 }
