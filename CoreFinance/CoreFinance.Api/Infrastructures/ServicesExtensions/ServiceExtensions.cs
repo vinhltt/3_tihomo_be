@@ -90,6 +90,7 @@ public static class ServiceExtensions
         services.AddProxiedScoped<IExpectedTransactionService, ExpectedTransactionService>();
         services.AddProxiedScoped<IDebtIntegrationService, DebtIntegrationService>();
         services.AddProxiedScoped<IDebtInstallmentService, DebtInstallmentService>();
+        services.AddProxiedScoped<IBalanceRecalculationService, BalanceRecalculationService>();
     }
 
     private static bool IsOwnerEndpoint(HttpContext context) =>

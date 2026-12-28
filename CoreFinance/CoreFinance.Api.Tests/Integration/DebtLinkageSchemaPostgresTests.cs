@@ -496,16 +496,14 @@ public sealed class DebtLinkageSchemaPostgresTests
     public async Task Down_To_The_Previous_Migration_Should_Remove_The_Debt_Schema_And_Up_Should_Restore_It()
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        // Migrating up again runs the later ownership check, so the seeded rows need an account of the same owner.
-        using var api = await fixture.LoginAsync("debt-linkage-migration-roundtrip");
-        var owner = api.UserId;
-        var accountId = await api.CreateAccountAsync("Round-trip account");
+        // The database stops at this migration: a later one refuses its Down, so the latest schema cannot go back.
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: DebtLinkageMigration);
+        var owner = Guid.NewGuid();
         var transactionId = Guid.NewGuid();
         var linkedTransactionId = Guid.NewGuid();
         var periodId = Guid.NewGuid();
-        await InsertTransactionAsync(fixture, transactionId, owner, Uuid("account_id", accountId));
-        await InsertTransactionAsync(fixture, linkedTransactionId, owner, Uuid("account_id", accountId),
+        await InsertTransactionAsync(fixture, transactionId, owner);
+        await InsertTransactionAsync(fixture, linkedTransactionId, owner,
             Uuid("debt_id", Guid.NewGuid()), Uuid("debt_link_id", Guid.NewGuid()), Int("debt_link_kind", (int)DebtLinkKind.Payment));
         await InsertPendingPeriodAsync(fixture, periodId, owner);
         var appliedBefore = (await fixture.ReadAsync(db => db.Database.GetAppliedMigrationsAsync())).ToList();
@@ -521,7 +519,7 @@ public sealed class DebtLinkageSchemaPostgresTests
             "SELECT (SELECT count(*) FROM transactions WHERE user_id = @owner) + " +
             "(SELECT count(*) FROM expected_transactions WHERE user_id = @owner)",
             Param("owner", NpgsqlDbType.Uuid, owner));
-        await MigrateToAsync(fixture, null);
+        await MigrateToAsync(fixture, DebtLinkageMigration);
         var appliedAfterUp = (await fixture.ReadAsync(db => db.Database.GetAppliedMigrationsAsync())).ToList();
         var transactionColumnsAfterUp = await ReadColumnsAsync(fixture, "transactions", TransactionDebtColumns.Keys);
         var periodColumnsAfterUp = await ReadColumnsAsync(fixture, "expected_transactions", PeriodDebtColumns.Keys);

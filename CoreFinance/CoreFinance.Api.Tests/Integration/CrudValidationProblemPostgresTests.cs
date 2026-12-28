@@ -281,7 +281,7 @@ public sealed class CrudValidationProblemPostgresTests
         var transactionRow = await BackendFinanceClient.ReadTransactionRowAsync(
             await BackendFinanceClient.IdOf(transactionResponse), fixture.ConnectionString);
         transactionRow.Should().NotBeNull();
-        transactionRow!["balance"].Should().Be(-1m);
+        transactionRow!["balance"].Should().BeNull("the client balance is accepted and ignored");
         (await ReadTemplateAsync(fixture, await BackendFinanceClient.IdOf(templateResponse))).DaysInAdvance.Should().Be(30);
     }
 

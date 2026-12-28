@@ -20,15 +20,21 @@ public class AutoMapperProfile : Profile
     /// </summary>
     public AutoMapperProfile()
     {
-        CreateMap<Account, AccountCreateRequest>().ReverseMap();
+        // A new account has no transactions, so its current balance is the initial one.
+        CreateMap<Account, AccountCreateRequest>().ReverseMap()
+            .ForMember(dest => dest.CurrentBalance, opt => opt.MapFrom(src => src.InitialBalance));
         CreateMap<Account, AccountUpdateRequest>().ReverseMap();
         CreateMap<Account, AccountViewModel>().ReverseMap();
         CreateMap<Account, AccountSelectionViewModel>().ReverseMap();
+        // Only the system writes Balance: no write request carries it, so these maps leave it untouched.
         CreateMap<Transaction, TransactionCreateRequest>().ReverseMap();
-        // The owner comes from the stored row, never from the update form. An omitted No keeps the stored one.
+        // The owner comes from the stored row, never from the update form. An omitted No, BalanceManual or BalanceBank
+        // keeps the stored one.
         CreateMap<Transaction, TransactionUpdateRequest>().ReverseMap()
             .ForMember(dest => dest.UserId, opt => opt.Ignore())
-            .ForMember(dest => dest.No, opt => opt.Condition(src => src.No.HasValue));
+            .ForMember(dest => dest.No, opt => opt.Condition(src => src.No.HasValue))
+            .ForMember(dest => dest.BalanceManual, opt => opt.Condition(src => src.BalanceManual.HasValue))
+            .ForMember(dest => dest.BalanceBank, opt => opt.Condition(src => src.BalanceBank.HasValue));
         // Debt flags are null for ordinary rows so their payload omits them; JSON drops only null.
         CreateMap<Transaction, TransactionViewModel>()
             .ForMember(dest => dest.DebtLinkPermanent,

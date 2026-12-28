@@ -48,6 +48,9 @@ builder.Services.AddJwtAuthorization();
 // Daily recurring generation (startup catch-up + RunAtLocalTime UTC+7); disabled under Testing via appsettings.Testing.json
 builder.Services.AddRecurringGeneration(builder.Configuration);
 
+// Recalculates marked account balances; off unless BalanceRecalculation:Enabled is set
+builder.Services.AddBalanceRecalculation(builder.Configuration);
+
 // Add MassTransit for message consumption
 builder.Services.AddMassTransit(x =>
 {    // Add consumers

@@ -176,4 +176,9 @@ public static class CoreFinanceErrorCodes
     ///     (VI) Thao tác ghi khác giữ account lâu hơn giới hạn chờ; không ghi gì và có thể gọi lại.
     /// </summary>
     public const string AccountBusy = "account_busy";
+    /// <summary>
+    ///     (EN) A balance recalculation was requested while recalculation is switched off; nothing was changed.<br />
+    ///     (VI) Yêu cầu tính lại số dư khi việc tính lại đang tắt; không đổi gì.
+    /// </summary>
+    public const string BalanceRecalculationDisabled = "balance_recalculation_disabled";
 }

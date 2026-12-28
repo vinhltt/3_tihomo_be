@@ -176,8 +176,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             RevenueAmount = 5000000.00m,
             SpentAmount = 0.00m,
             Description = "Salary payment October 2025",
-            Balance = 15000000.00m,
-            BalanceCompare = 15000000.00m,
             TransactionCode = "SAL202510",
             SyncMisa = false,
             Vn = true,
@@ -220,7 +218,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             RevenueAmount = 0.00m,
             SpentAmount = 350000.00m,
             Description = "Grab ride to office",
-            Balance = 14650000.00m,
             TransactionCode = "GRAB20251011",
             SyncMisa = false,
             Vn = true,
@@ -259,7 +256,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = 1000000,
             SpentAmount = 0,
-            Balance = 1000000,
             CategoryType = CategoryType.Income,
             ImportFrom = "n8n_google_sheets"
         };
@@ -286,7 +282,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = default, // Invalid - required field
             RevenueAmount = 1000000,
             SpentAmount = 0,
-            Balance = 1000000,
             CategoryType = CategoryType.Income,
             ImportFrom = "n8n_google_sheets"
         };
@@ -313,7 +308,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = 1000000,
             SpentAmount = 0,
-            Balance = 1000000,
             CategoryType = CategoryType.Income,
             ImportFrom = "n8n_google_sheets"
         };
@@ -340,7 +334,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = 0, // Invalid - both zero
             SpentAmount = 0,   // Invalid - both zero
-            Balance = 1000000,
             CategoryType = CategoryType.Other,
             ImportFrom = "n8n_google_sheets"
         };
@@ -367,7 +360,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = -1000000, // Invalid - negative
             SpentAmount = 0,
-            Balance = 1000000,
             CategoryType = CategoryType.Income,
             ImportFrom = "n8n_google_sheets"
         };
@@ -397,7 +389,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = 1000000,
             SpentAmount = 0,
-            Balance = 11000000,
             CategoryType = CategoryType.Income,
             ImportFrom = "n8n_google_sheets" // Critical for n8n integration
         };
@@ -439,7 +430,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = 1000000,
             SpentAmount = 0,
-            Balance = 11000000,
             CategoryType = CategoryType.Income,
             ImportFrom = importFrom
         };
@@ -471,7 +461,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = 1000000,
             SpentAmount = 0,
-            Balance = 11000000,
             CategoryType = CategoryType.Income,
             ImportFrom = "n8n_google_sheets"
         };
@@ -499,7 +488,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = 1000000,
             SpentAmount = 0,
-            Balance = 11000000,
             CategoryType = CategoryType.Income,
             ImportFrom = "n8n_google_sheets"
         };
@@ -529,7 +517,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = 2000000,
             SpentAmount = 0,
-            Balance = 12000000,
             CategoryType = CategoryType.Income,
             ImportFrom = "n8n_google_sheets"
         };
@@ -572,8 +559,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             RevenueAmount = 0,
             SpentAmount = 85000,
             Description = "Lunch com tam",
-            Balance = 14565000,
-            BalanceCompare = 14565000,
             TransactionCode = "LUNCH20251011",
             SyncMisa = false,
             Vn = true,
@@ -602,7 +587,7 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
         transaction.Should().NotBeNull();
         transaction!.Description.Should().Be(request.Description);
         transaction.TransactionCode.Should().Be(request.TransactionCode);
-        transaction.Balance.Should().Be(request.Balance);
+        transaction.Balance.Should().BeNull("only the system writes the balance");
         transaction.SyncMisa.Should().Be(request.SyncMisa);
         transaction.Vn.Should().Be(request.Vn);
         transaction.Group.Should().Be(request.Group);
@@ -638,7 +623,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
                 TransactionDate = DateTime.UtcNow,
                 RevenueAmount = testCase.Revenue,
                 SpentAmount = testCase.Spent,
-                Balance = 10000000,
                 CategoryType = testCase.Expected,
                 ImportFrom = "n8n_google_sheets"
             };
@@ -667,7 +651,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = 1000000,
             SpentAmount = 0,
-            Balance = 11000000,
             CategoryType = CategoryType.Income,
             ImportFrom = "n8n_google_sheets",
             No = 15.5 // Fractional row number for insertion
@@ -713,7 +696,6 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
             TransactionDate = DateTime.UtcNow,
             RevenueAmount = 500000,
             SpentAmount = 0,
-            Balance = 10500000,
             CategoryType = CategoryType.Income,
             ImportFrom = "n8n_google_sheets",
             No = noValue

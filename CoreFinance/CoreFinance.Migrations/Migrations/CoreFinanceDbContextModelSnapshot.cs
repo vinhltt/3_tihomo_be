@@ -121,6 +121,70 @@ namespace CoreFinance.Infrastructure.Migrations
                     b.ToTable("accounts", (string)null);
                 });
 
+            modelBuilder.Entity("CoreFinance.Domain.Entities.AccountBalanceState", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("account_id");
+
+                    b.Property<string>("CreateBy")
+                        .HasColumnType("text")
+                        .HasColumnName("create_by");
+
+                    b.Property<DateTime?>("CreatedAt")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<DateTime>("DueAt")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("due_at");
+
+                    b.Property<int>("FailureCount")
+                        .HasColumnType("integer")
+                        .HasColumnName("failure_count");
+
+                    b.Property<string>("IsDeleted")
+                        .HasColumnType("text")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<DateTime?>("RecalculateFrom")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("recalculate_from");
+
+                    b.Property<int>("Status")
+                        .HasColumnType("integer")
+                        .HasColumnName("status");
+
+                    b.Property<string>("UpdateBy")
+                        .HasColumnType("text")
+                        .HasColumnName("update_by");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_account_balance_states");
+
+                    b.HasIndex("AccountId")
+                        .IsUnique()
+                        .HasDatabaseName("ix_account_balance_states_account_id");
+
+                    b.HasIndex("Id")
+                        .HasDatabaseName("ix_account_balance_states_id");
+
+                    b.ToTable("account_balance_states", (string)null);
+                });
+
             modelBuilder.Entity("CoreFinance.Domain.Entities.ExpectedTransaction", b =>
                 {
                     b.Property<Guid>("Id")
@@ -423,13 +487,21 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("available_limit_compare");
 
-                    b.Property<decimal>("Balance")
+                    b.Property<decimal?>("Balance")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("balance");
+
+                    b.Property<decimal?>("BalanceBank")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("balance_bank");
 
                     b.Property<decimal?>("BalanceCompare")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("balance_compare");
+
+                    b.Property<decimal?>("BalanceManual")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("balance_manual");
 
                     b.Property<string>("CategorySummary")
                         .HasMaxLength(200)
@@ -577,6 +649,16 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasFilter("debt_link_id IS NOT NULL");
 
                     b.ToTable("transactions", (string)null);
+                });
+
+            modelBuilder.Entity("CoreFinance.Domain.Entities.AccountBalanceState", b =>
+                {
+                    b.HasOne("CoreFinance.Domain.Entities.Account", null)
+                        .WithOne()
+                        .HasForeignKey("CoreFinance.Domain.Entities.AccountBalanceState", "AccountId")
+                        .OnDelete(DeleteBehavior.Cascade)
+                        .IsRequired()
+                        .HasConstraintName("fk_account_balance_states_accounts_account_id");
                 });
 
             modelBuilder.Entity("CoreFinance.Domain.Entities.ExpectedTransaction", b =>

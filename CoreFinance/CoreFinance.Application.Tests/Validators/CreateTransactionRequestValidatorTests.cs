@@ -20,8 +20,7 @@ public class CreateTransactionRequestValidatorTests
         TransactionDate = new DateTime(2026, 10, 9),
         RevenueAmount = 0,
         SpentAmount = 150m,
-        CategoryType = CategoryType.Expense,
-        Balance = 0
+        CategoryType = CategoryType.Expense
     };
 
     /// <summary>
@@ -41,26 +40,72 @@ public class CreateTransactionRequestValidatorTests
         result.ShouldNotHaveAnyValidationErrors();
     }
 
+    public static TheoryData<decimal?> StorableBalances =>
+        new() { null, 0m, -150.50m, 9999999999999999.99m, -9999999999999999.99m };
+
+    public static TheoryData<decimal> UnstorableBalances => new()
+    {
+        10000000000000000m, -10000000000000000m, 9999999999999999.995m, -9999999999999999.995m
+    };
+
     /// <summary>
-    /// A negative running Balance is a valid frontend payload (EN)<br />
-    /// Balance âm là payload frontend hợp lệ (VI)
+    /// BalanceManual and BalanceBank are optional and accept negatives and both ends of decimal(18,2) (EN)<br />
+    /// BalanceManual và BalanceBank tùy chọn, nhận số âm và hai đầu miền decimal(18,2) (VI)
     /// </summary>
     [Theory]
-    [InlineData(-1)]
-    [InlineData(-100.5)]
-    [InlineData(0)]
-    [InlineData(250)]
-    public void Validator_Should_Accept_Any_Balance_Including_Negative(double balance)
+    [MemberData(nameof(StorableBalances))]
+    public void Validator_Should_Accept_Manual_And_Bank_Balances_Within_The_Column_Range(decimal? balance)
     {
         // Arrange
         var request = CreateValidRequest();
-        request.Balance = (decimal)balance;
+        request.BalanceManual = balance;
+        request.BalanceBank = balance;
 
         // Act
         var result = _validator.TestValidate(request);
 
         // Assert
-        result.IsValid.Should().BeTrue();
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
+    /// <summary>
+    /// A BalanceManual outside decimal(18,2) is the only error (EN)<br />
+    /// BalanceManual ngoài miền decimal(18,2) là lỗi duy nhất (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UnstorableBalances))]
+    public void Validator_Should_Reject_BalanceManual_Outside_The_Column_Range(decimal balance)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.BalanceManual = balance;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().NotBeEmpty().And
+            .OnlyContain(error => error.PropertyName == nameof(request.BalanceManual));
+    }
+
+    /// <summary>
+    /// A BalanceBank outside decimal(18,2) is the only error (EN)<br />
+    /// BalanceBank ngoài miền decimal(18,2) là lỗi duy nhất (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UnstorableBalances))]
+    public void Validator_Should_Reject_BalanceBank_Outside_The_Column_Range(decimal balance)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.BalanceBank = balance;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().NotBeEmpty().And
+            .OnlyContain(error => error.PropertyName == nameof(request.BalanceBank));
     }
 
     /// <summary>

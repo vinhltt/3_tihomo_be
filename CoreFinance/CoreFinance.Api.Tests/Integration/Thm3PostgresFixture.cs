@@ -1,5 +1,6 @@
 using System.Text;
 using CoreFinance.Api.Configuration;
+using CoreFinance.Application.Configuration;
 using CoreFinance.Application.Utilities;
 using CoreFinance.Migrations;
 using MassTransit;
@@ -15,7 +16,8 @@ namespace CoreFinance.Api.Tests.Integration;
 
 /// <summary>
 /// An actual application host with its own migrated PostgreSQL database and gateway-issued bearer tokens.
-/// Only the API business calendar is fixed; authentication, hosted timers and worker calendars use the system clock.
+/// Only the API business calendar is fixed; authentication, hosted timers and worker calendars use the system clock,
+/// unless a test passes its own TimeProvider. Balance recalculation is off unless a test starts its worker.
 /// </summary>
 internal sealed class Thm3PostgresFixture : IAsyncDisposable
 {
@@ -33,13 +35,17 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
     private readonly string _jwtAudience;
     private readonly IConfiguration _configuration;
     private readonly DbContextOptions<CoreFinanceDbContext> _databaseOptions;
+    private readonly TimeProvider? _timeProvider;
+    private readonly ILoggerProvider? _logs;
     private readonly List<WebApplicationFactory<Program>> _factories = [];
     private bool _databaseCreated;
     private bool _disposed;
     private int _gatewayActorIndex;
 
-    private Thm3PostgresFixture(DateTimeOffset? businessNow)
+    private Thm3PostgresFixture(DateTimeOffset? businessNow, TimeProvider? timeProvider, ILoggerProvider? logs)
     {
+        _timeProvider = timeProvider;
+        _logs = logs;
         var postgresConnectionString = ExternalBackend.Require("TIHOMO_TEST_PG");
         // The guard runs before any connection is opened or any database is created or migrated.
         EnsureLoopbackHost(postgresConnectionString);
@@ -78,7 +84,7 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
             .EnableSensitiveDataLogging(false)
             .Options;
         Today = new BusinessCalendar(businessNow is { } now ? new FixedBusinessClock(now) : TimeProvider.System).Today;
-        Factory = CreateFactory(false, businessNow);
+        Factory = CreateFactory(false, false, businessNow);
     }
 
     /// <summary>
@@ -110,11 +116,13 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
     public DateTime Today { get; }
     public WebApplicationFactory<Program> Factory { get; }
 
-    public static async Task<Thm3PostgresFixture> CreateAsync(DateTimeOffset? businessNow = null)
+    // A migration test names its starting schema here: a later migration may refuse its Down, so it cannot go back.
+    public static async Task<Thm3PostgresFixture> CreateAsync(DateTimeOffset? businessNow = null,
+        TimeProvider? timeProvider = null, ILoggerProvider? logs = null, string? targetMigration = null)
     {
         // Match the actual application's timestamp-without-time-zone compatibility setting.
         AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
-        var fixture = new Thm3PostgresFixture(businessNow);
+        var fixture = new Thm3PostgresFixture(businessNow, timeProvider, logs);
         try
         {
             await using (var administration = new NpgsqlConnection(fixture._administrationConnectionString))
@@ -126,7 +134,7 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
             }
 
             // The schema comes from the CoreFinance.Migrations set, the same migrations the deploy bundle applies.
-            await fixture.MigrateAsync();
+            await fixture.MigrateAsync(targetMigration is null ? null : fixture.MigrationId(targetMigration));
 
             // Starting the real host also requires the runner's actual RabbitMQ, without sending any HTTP request.
             _ = fixture.Factory.Services;
@@ -214,9 +222,34 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
 
     public Task<WebApplicationFactory<Program>> StartWorkerAsync()
     {
-        var worker = CreateFactory(true, null);
+        var worker = CreateFactory(true, false, null);
         _ = worker.Services;
         return Task.FromResult(worker);
+    }
+
+    // A second host on the same database whose balance recalculation worker is switched on.
+    public Task<WebApplicationFactory<Program>> StartBalanceWorkerAsync()
+    {
+        var worker = CreateFactory(false, true, null);
+        _ = worker.Services;
+        return Task.FromResult(worker);
+    }
+
+    /// <summary>
+    ///     (EN) The id of the one migration that ends with <paramref name="nameSuffix" />. The timestamp of an id is set
+    ///     when the migration is generated, so a test names a migration by the rest.<br />
+    ///     (VI) Id của migration duy nhất kết thúc bằng <paramref name="nameSuffix" />. Timestamp trong id được đặt lúc sinh
+    ///     migration, nên test gọi migration bằng phần còn lại.
+    /// </summary>
+    /// <param name="nameSuffix">
+    ///     (EN) The end of the migration id, for example <c>_AddAccountInitDate</c>.<br />
+    ///     (VI) Phần cuối của id migration, ví dụ <c>_AddAccountInitDate</c>.
+    /// </param>
+    public string MigrationId(string nameSuffix)
+    {
+        using var context = new CoreFinanceDbContext(
+            DesignTimeDbContextFactory.CreateOptions(ConnectionString), _configuration);
+        return context.Database.GetMigrations().Single(id => id.EndsWith(nameSuffix, StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -241,11 +274,15 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
 
     private CoreFinanceDbContext NewDbContext() => new(_databaseOptions, _configuration);
 
-    private WebApplicationFactory<Program> CreateFactory(bool enableWorker, DateTimeOffset? businessNow)
+    private WebApplicationFactory<Program> CreateFactory(bool enableWorker, bool enableBalanceRecalculation,
+        DateTimeOffset? businessNow)
     {
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
+            // Program reads this before ConfigureAppConfiguration applies. Every live host prints every span of the process
+            // to the console, and the runner keeps that output in memory until the TRX logger fails.
+            builder.UseSetting("OtelSettings:TracesSamplerArg", "0");
             builder.ConfigureAppConfiguration((_, configuration) =>
                 configuration.AddInMemoryCollection(new Dictionary<string, string?>
                 {
@@ -258,6 +295,7 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
                     ["JwtSettings:Audience"] = _jwtAudience,
                     ["DbSettingOptions:EnableSensitiveDataLogging"] = "false",
                     ["RecurringGeneration:Enabled"] = enableWorker.ToString(),
+                    ["BalanceRecalculation:Enabled"] = enableBalanceRecalculation.ToString(),
                     // The production bearer event logs headers at Information. Never emit bearer tokens in fixtures.
                     ["Serilog:MinimumLevel:Default"] = "Warning",
                     ["Serilog:MinimumLevel:Override:Microsoft"] = "Warning",
@@ -271,6 +309,12 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
                     .UseSnakeCaseNamingConvention()
                     .EnableSensitiveDataLogging(false));
                 services.PostConfigure<RecurringGenerationSettings>(settings => settings.Enabled = enableWorker);
+                services.PostConfigure<BalanceRecalculationSettings>(settings =>
+                    settings.Enabled = enableBalanceRecalculation);
+                if (_timeProvider is { } clock) services.Replace(ServiceDescriptor.Singleton(clock));
+                // Serilog ignores extra providers, so a capturing test replaces the whole logger factory.
+                if (_logs is { } logs)
+                    services.Replace(ServiceDescriptor.Singleton<ILoggerFactory>(_ => new LoggerFactory([logs])));
                 services.PostConfigure<MassTransitHostOptions>(options =>
                 {
                     options.WaitUntilStarted = true;

@@ -533,4 +533,9 @@ public static class CoreFinanceMessages
     ///     (VI) Bản ghi không tồn tại, đã xóa hoặc của người khác; ba trường hợp không phân biệt.
     /// </summary>
     public const string RecordNotFound = "The record was not found / Không tìm thấy dữ liệu";
+    /// <summary>
+    ///     (EN) A balance recalculation was requested while recalculation is switched off.<br />
+    ///     (VI) Yêu cầu tính lại số dư khi việc tính lại đang tắt.
+    /// </summary>
+    public const string BalanceRecalculationDisabled = "Balance recalculation is turned off / Việc tính lại số dư đang tắt";
 }

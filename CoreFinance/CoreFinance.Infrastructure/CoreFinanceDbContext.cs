@@ -78,6 +78,12 @@ public class CoreFinanceDbContext : DbContext
     public DbSet<RecurringTransactionTemplate> RecurringTransactionTemplates { get; set; }
 
     /// <summary>
+    ///     (EN) Gets or sets the DbSet for AccountBalanceStates.<br />
+    ///     (VI) Lấy hoặc thiết lập DbSet cho các dấu tính lại số dư.
+    /// </summary>
+    public DbSet<AccountBalanceState> AccountBalanceStates { get; set; }
+
+    /// <summary>
     ///     (EN) Configures the database context.<br />
     ///     (VI) Cấu hình ngữ cảnh cơ sở dữ liệu.
     /// </summary>
@@ -165,5 +171,13 @@ public class CoreFinanceDbContext : DbContext
                   .HasFilter("debt_id IS NOT NULL")
                   .HasDatabaseName("ux_expected_user_debt_version_installment");
         });
+
+        // (EN) At most one recalculation mark per account; it is removed with the account.
+        // (VI) Mỗi account tối đa một dấu tính lại; dấu bị xóa theo account.
+        modelBuilder.Entity<AccountBalanceState>()
+            .HasOne<Account>()
+            .WithOne()
+            .HasForeignKey<AccountBalanceState>(s => s.AccountId)
+            .OnDelete(DeleteBehavior.Cascade);
     }
 }

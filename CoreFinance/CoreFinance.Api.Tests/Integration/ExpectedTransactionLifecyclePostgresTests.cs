@@ -65,7 +65,7 @@ public sealed class ExpectedTransactionLifecyclePostgresTests
         actual["category_type"].Should().Be((int)(type == RecurringTransactionType.Income ? CategoryType.Income : CategoryType.Expense));
         actual["category_summary"].Should().Be("Utilities");
         actual["description"].Should().Be("Invoice payment");
-        actual["balance"].Should().Be(0m);
+        actual["balance"].Should().BeNull();
         actual["is_deleted"].Should().BeNull();
         (await ReadBalanceAsync(fixture, accountId)).Should().Be(balanceBefore);
         (await CountActualsAsync(fixture)).Should().Be(1);

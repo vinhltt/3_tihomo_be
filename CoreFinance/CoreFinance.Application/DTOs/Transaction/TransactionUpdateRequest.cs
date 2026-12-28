@@ -46,16 +46,16 @@ public class TransactionUpdateRequest : BaseUpdateRequest<Guid>
     public string? Description { get; set; }
 
     /// <summary>
-    ///     The balance of the account after the transaction (optional, can be calculated automatically). (EN)<br />
-    ///     Số dư tài khoản sau giao dịch (tùy chọn, có thể được tính tự động). (VI)
+    ///     The provisional balance calculated by the user or the client (optional). (EN)<br />
+    ///     Số dư tạm do người dùng hoặc client tự tính (tùy chọn). (VI)
     /// </summary>
-    public decimal Balance { get; set; }
+    public decimal? BalanceManual { get; set; }
 
     /// <summary>
-    ///     The balance of the account before the transaction for comparison (optional). (EN)<br />
-    ///     Số dư tài khoản trước giao dịch để so sánh (tùy chọn). (VI)
+    ///     The balance on the bank statement (optional). (EN)<br />
+    ///     Số dư trên sao kê ngân hàng (tùy chọn). (VI)
     /// </summary>
-    public decimal? BalanceCompare { get; set; }
+    public decimal? BalanceBank { get; set; }
 
     /// <summary>
     ///     The available credit limit after the transaction for credit card accounts (optional). (EN)<br />

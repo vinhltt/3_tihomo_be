@@ -84,9 +84,13 @@ public class AccountService(
             var entity = await RequireOwnedAsync(id);
             EnsureInitDateNotAfter(request, account => account.InitDate, entity.InitDate ?? Today);
 
+            var (initialBalance, initDate) = (entity.InitialBalance, entity.InitDate);
             Mapper.Map(request, entity);
             if (await _unitOfWork.Repository<Account, Guid>().UpdateAsync(entity) == 0)
                 throw new UpdateFailedException(CoreFinanceMessages.EntityUpdateFailed);
+            // Both feed every balance of the account, so it is recalculated from its first transaction.
+            if (entity.InitialBalance != initialBalance || entity.InitDate != initDate)
+                await writeGuard.MarkForRecalculationAsync(id, null);
 
             var result = Mapper.Map<AccountViewModel>(entity);
             await trans.CommitAsync();
