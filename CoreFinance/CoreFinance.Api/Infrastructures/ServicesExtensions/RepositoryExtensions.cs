@@ -2,6 +2,7 @@
 using CoreFinance.Domain.BaseRepositories.Systems;
 using CoreFinance.Domain.Entities;
 using CoreFinance.Infrastructure;
+using CoreFinance.Infrastructure.Repositories;
 using CoreFinance.Infrastructure.Repositories.Systems;
 using CoreFinance.Infrastructure.Repositories.Base;
 using Shared.Contracts.Extensions;
@@ -30,6 +31,8 @@ public static class RepositoryExtensions
         services.AddScoped<ICurrentUserContext>(sp => sp.GetRequiredService<CurrentUserContext>());
 
         services.AddScoped<IRecurringGenerationSystemRepository, RecurringGenerationSystemRepository>();
+        services.AddScoped<IBalanceRecalculationSystemRepository, BalanceRecalculationSystemRepository>();
+        services.AddScoped<IAccountBalanceRepository, AccountBalanceRepository>();
         services.AddProxiedScoped<IBaseRepository<Account, Guid>, BaseRepository<Account, Guid>>();
         services.AddProxiedScoped<IBaseRepository<Transaction, Guid>, BaseRepository<Transaction, Guid>>();
         services.AddProxiedScoped<IBaseRepository<ExpectedTransaction, Guid>, BaseRepository<ExpectedTransaction, Guid>>();

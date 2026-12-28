@@ -1,5 +1,6 @@
 using System.Text;
 using CoreFinance.Api.Configuration;
+using CoreFinance.Application.Configuration;
 using CoreFinance.Application.Utilities;
 using CoreFinance.Migrations;
 using MassTransit;
@@ -15,7 +16,8 @@ namespace CoreFinance.Api.Tests.Integration;
 
 /// <summary>
 /// An actual application host with its own migrated PostgreSQL database and gateway-issued bearer tokens.
-/// Only the API business calendar is fixed; authentication, hosted timers and worker calendars use the system clock.
+/// Only the API business calendar is fixed; authentication, hosted timers and worker calendars use the system clock,
+/// unless a test passes its own TimeProvider. Balance recalculation is off unless a test starts its worker.
 /// </summary>
 internal sealed class Thm3PostgresFixture : IAsyncDisposable
 {
@@ -33,13 +35,17 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
     private readonly string _jwtAudience;
     private readonly IConfiguration _configuration;
     private readonly DbContextOptions<CoreFinanceDbContext> _databaseOptions;
+    private readonly TimeProvider? _timeProvider;
+    private readonly ILoggerProvider? _logs;
     private readonly List<WebApplicationFactory<Program>> _factories = [];
     private bool _databaseCreated;
     private bool _disposed;
     private int _gatewayActorIndex;
 
-    private Thm3PostgresFixture(DateTimeOffset? businessNow)
+    private Thm3PostgresFixture(DateTimeOffset? businessNow, TimeProvider? timeProvider, ILoggerProvider? logs)
     {
+        _timeProvider = timeProvider;
+        _logs = logs;
         var postgresConnectionString = ExternalBackend.Require("TIHOMO_TEST_PG");
         // The guard runs before any connection is opened or any database is created or migrated.
         EnsureLoopbackHost(postgresConnectionString);
@@ -78,7 +84,7 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
             .EnableSensitiveDataLogging(false)
             .Options;
         Today = new BusinessCalendar(businessNow is { } now ? new FixedBusinessClock(now) : TimeProvider.System).Today;
-        Factory = CreateFactory(false, businessNow);
+        Factory = CreateFactory(false, false, businessNow);
     }
 
     /// <summary>
@@ -110,11 +116,12 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
     public DateTime Today { get; }
     public WebApplicationFactory<Program> Factory { get; }
 
-    public static async Task<Thm3PostgresFixture> CreateAsync(DateTimeOffset? businessNow = null)
+    public static async Task<Thm3PostgresFixture> CreateAsync(DateTimeOffset? businessNow = null,
+        TimeProvider? timeProvider = null, ILoggerProvider? logs = null)
     {
         // Match the actual application's timestamp-without-time-zone compatibility setting.
         AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
-        var fixture = new Thm3PostgresFixture(businessNow);
+        var fixture = new Thm3PostgresFixture(businessNow, timeProvider, logs);
         try
         {
             await using (var administration = new NpgsqlConnection(fixture._administrationConnectionString))
@@ -214,7 +221,15 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
 
     public Task<WebApplicationFactory<Program>> StartWorkerAsync()
     {
-        var worker = CreateFactory(true, null);
+        var worker = CreateFactory(true, false, null);
+        _ = worker.Services;
+        return Task.FromResult(worker);
+    }
+
+    // A second host on the same database whose balance recalculation worker is switched on.
+    public Task<WebApplicationFactory<Program>> StartBalanceWorkerAsync()
+    {
+        var worker = CreateFactory(false, true, null);
         _ = worker.Services;
         return Task.FromResult(worker);
     }
@@ -241,7 +256,8 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
 
     private CoreFinanceDbContext NewDbContext() => new(_databaseOptions, _configuration);
 
-    private WebApplicationFactory<Program> CreateFactory(bool enableWorker, DateTimeOffset? businessNow)
+    private WebApplicationFactory<Program> CreateFactory(bool enableWorker, bool enableBalanceRecalculation,
+        DateTimeOffset? businessNow)
     {
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
@@ -258,6 +274,7 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
                     ["JwtSettings:Audience"] = _jwtAudience,
                     ["DbSettingOptions:EnableSensitiveDataLogging"] = "false",
                     ["RecurringGeneration:Enabled"] = enableWorker.ToString(),
+                    ["BalanceRecalculation:Enabled"] = enableBalanceRecalculation.ToString(),
                     // The production bearer event logs headers at Information. Never emit bearer tokens in fixtures.
                     ["Serilog:MinimumLevel:Default"] = "Warning",
                     ["Serilog:MinimumLevel:Override:Microsoft"] = "Warning",
@@ -271,6 +288,12 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
                     .UseSnakeCaseNamingConvention()
                     .EnableSensitiveDataLogging(false));
                 services.PostConfigure<RecurringGenerationSettings>(settings => settings.Enabled = enableWorker);
+                services.PostConfigure<BalanceRecalculationSettings>(settings =>
+                    settings.Enabled = enableBalanceRecalculation);
+                if (_timeProvider is { } clock) services.Replace(ServiceDescriptor.Singleton(clock));
+                // Serilog ignores extra providers, so a capturing test replaces the whole logger factory.
+                if (_logs is { } logs)
+                    services.Replace(ServiceDescriptor.Singleton<ILoggerFactory>(_ => new LoggerFactory([logs])));
                 services.PostConfigure<MassTransitHostOptions>(options =>
                 {
                     options.WaitUntilStarted = true;
