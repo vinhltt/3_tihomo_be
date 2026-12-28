@@ -100,15 +100,36 @@ public class AccountService(
     }
 
     /// <inheritdoc />
+    /// <remarks>
+    ///     (EN) Deletes under the lock of the transaction writes and of PUT: a PUT of the same account cannot save it back
+    ///     as not deleted.<br />
+    ///     (VI) Xóa dưới cùng khóa với đường ghi giao dịch và PUT: PUT cùng account không thể lưu nó lại thành chưa xóa.
+    /// </remarks>
     /// <exception cref="EntityNotFoundException">
     ///     (EN) The account is missing or outside owner scope; nothing is deleted.<br />
     ///     (VI) Account không tồn tại hoặc ngoài phạm vi owner; không xóa gì.
     /// </exception>
+    /// <exception cref="ResourceLockTimeoutException">
+    ///     (EN) The account is busy; nothing is deleted.<br />(VI) Account đang bận; không xóa gì.
+    /// </exception>
     public override async Task<int?> DeleteSoftAsync(Guid id)
     {
-        // The repository delete finds the account by key alone, so the owner-scoped read comes first.
-        await RequireOwnedAsync(id);
-        return await base.DeleteSoftAsync(id);
+        await using var trans = await _unitOfWork.BeginTransactionAsync();
+        try
+        {
+            // Lock before the read: a PUT saves every column, the deletion mark it read included.
+            await writeGuard.LockAccountsAsync([id]);
+            // The repository delete finds the account by key alone, so the owner-scoped read comes first.
+            await RequireOwnedAsync(id);
+            var affected = await base.DeleteSoftAsync(id);
+            await trans.CommitAsync();
+            return affected;
+        }
+        catch
+        {
+            await trans.RollbackAsync();
+            throw;
+        }
     }
 
     /// <summary>

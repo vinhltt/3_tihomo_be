@@ -13,10 +13,11 @@ namespace CoreFinance.Api.Tests.Integration;
 
 /// <summary>
 ///     (EN) Real HTTP + PostgreSQL proof of the Account contract: sign-in and owner checks on the account and transaction
-///     endpoints, viewing and replacing `InitialBalance` and `InitDate` with PUT, and the account lock a PUT takes.
+///     endpoints, viewing and replacing `InitialBalance` and `InitDate` with PUT, and the account lock a PUT and a DELETE
+///     take.
 ///     The business calendar of the API is fixed on 2026-05-10 (UTC+7).<br />
 ///     (VI) Bằng chứng HTTP + PostgreSQL thật cho contract Account: bắt đăng nhập và kiểm owner trên endpoint account và
-///     giao dịch, xem và thay `InitialBalance`, `InitDate` bằng PUT, và khóa account mà PUT lấy. Lịch nghiệp vụ của API
+///     giao dịch, xem và thay `InitialBalance`, `InitDate` bằng PUT, và khóa account mà PUT, DELETE lấy. Lịch nghiệp vụ của API
 ///     được cố định ở ngày 2026-05-10 (UTC+7).
 /// </summary>
 [Trait("Category", "Characterization")]
@@ -540,6 +541,94 @@ public sealed class AccountContractPostgresTests
         retried.Status.Should().Be(HttpStatusCode.OK, retried.Raw);
     }
 
+    // ------------------------------------------------------------------ delete
+
+    /// <summary>
+    ///     (EN) A DELETE waits for the account lock of the transaction writes; past the limit it answers 409 `account_busy`
+    ///     and the account stays, and succeeds once the lock is free.<br />
+    ///     (VI) DELETE chờ cùng khóa account với đường ghi giao dịch; quá giới hạn thì trả 409 `account_busy` và account còn
+    ///     nguyên, khóa nhả ra thì xóa được.
+    /// </summary>
+    [Fact]
+    public async Task Delete_Should_Return_409_AccountBusy_While_The_Account_Lock_Is_Held()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(BusinessNow);
+        using var api = await fixture.LoginAsync("account-delete-lock");
+        var id = await CreateAccountAsync(api, AccountForm());
+        var before = await SnapshotAsync(fixture);
+        await using var holder = await fixture.OpenConnectionAsync();
+        await using (var command = new NpgsqlCommand("SELECT pg_advisory_lock(hashtextextended(@key, 0))", holder))
+        {
+            command.Parameters.AddWithValue("key", $"account:{api.UserId:N}:{id:N}");
+            await command.ExecuteNonQueryAsync();
+        }
+
+        Reply busy;
+        var watch = Stopwatch.StartNew();
+        try
+        {
+            // Act
+            busy = await ReplyAsync(api.DeleteAsync($"{AccountRoute}/{id}"));
+            watch.Stop();
+        }
+        finally
+        {
+            // A pooled connection keeps session locks until its next use, so release them explicitly.
+            await using var release = new NpgsqlCommand("SELECT pg_advisory_unlock_all()", holder);
+            await release.ExecuteNonQueryAsync();
+        }
+
+        // Assert
+        AssertError(busy, HttpStatusCode.Conflict, "account_busy", "delete while locked");
+        watch.Elapsed.Should().BeGreaterThan(TimeSpan.FromSeconds(4.5)).And.BeLessThan(TimeSpan.FromSeconds(30));
+        (await SnapshotAsync(fixture)).Should().Be(before);
+        var retried = await ReplyAsync(api.DeleteAsync($"{AccountRoute}/{id}"));
+        retried.Status.Should().Be(HttpStatusCode.OK, retried.Raw);
+        (await ReadAccountAsync(fixture, id)).IsDeleted.Should().NotBeNull("the free lock lets the delete through");
+    }
+
+    /// <summary>
+    ///     (EN) A PUT sent while a DELETE of the same account is still writing runs after it: the account stays deleted, the
+    ///     PUT answers 404 and changes nothing. A row lock keeps the DELETE unfinished until the PUT is queued behind it.
+    ///     <br />
+    ///     (VI) PUT gửi khi DELETE cùng account còn đang ghi thì chạy sau nó: account vẫn đã xóa, PUT trả 404 và không đổi
+    ///     gì. Khóa row giữ cho DELETE chưa xong tới khi PUT xếp hàng sau nó.
+    /// </summary>
+    [Fact]
+    public async Task Put_Sent_While_A_Delete_Is_Still_Writing_Should_Return_404_And_Leave_The_Account_Deleted()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(BusinessNow);
+        using var api = await fixture.LoginAsync("account-delete-put");
+        var id = await CreateAccountAsync(api, AccountForm());
+        await using var blocker = await fixture.OpenConnectionAsync();
+        await using var rowLock = await blocker.BeginTransactionAsync();
+        await using (var select = new NpgsqlCommand("SELECT 1 FROM accounts WHERE id = @id FOR UPDATE", blocker,
+                         rowLock))
+        {
+            select.Parameters.AddWithValue("id", id);
+            await select.ExecuteNonQueryAsync();
+        }
+
+        // Act
+        var delete = ReplyAsync(api.DeleteAsync($"{AccountRoute}/{id}"));
+        var deleteProcessId = await WaitForBlockedByAsync(fixture, blocker.ProcessID, delete);
+        var update = PutAsync(api, id, UpdateForm(id));
+        await WaitForBlockedByAsync(fixture, deleteProcessId, update);
+        await rowLock.RollbackAsync();
+        var deleted = await delete;
+        var updated = await update;
+
+        // Assert
+        deleted.Status.Should().Be(HttpStatusCode.OK, deleted.Raw);
+        var stored = await ReadAccountAsync(fixture, id);
+        stored.IsDeleted.Should().NotBeNull(
+            $"the delete succeeded before the put ran, which answered {(int)updated.Status}");
+        stored.Name.Should().Be("Contract account");
+        AssertNotFound(updated, "put after delete");
+    }
+
     // ------------------------------------------------------------------ requests
 
     private static Dictionary<string, string> AccountForm(string name = "Contract account",
@@ -715,6 +804,33 @@ public sealed class AccountContractPostgresTests
     private static Task<Account> ReadAccountAsync(Thm3PostgresFixture fixture, Guid id) =>
         fixture.ReadAsync(database => database.Accounts.IgnoreQueryFilters().AsNoTracking()
             .SingleAsync(account => account.Id == id));
+
+    // The session waiting on a lock the blocker holds; the request must still be running while it waits.
+    private static async Task<int> WaitForBlockedByAsync(Thm3PostgresFixture fixture, int blockerProcessId,
+        Task request)
+    {
+        await using var observer = await fixture.OpenConnectionAsync();
+        var watch = Stopwatch.StartNew();
+        while (watch.Elapsed < TimeSpan.FromSeconds(20))
+        {
+            await using (var command = new NpgsqlCommand("""
+                SELECT pid FROM pg_stat_activity
+                WHERE datname = current_database() AND wait_event_type = 'Lock'
+                  AND @blocker = ANY(pg_blocking_pids(pid))
+                LIMIT 1
+                """, observer))
+            {
+                command.Parameters.AddWithValue("blocker", blockerProcessId);
+                if (await command.ExecuteScalarAsync() is int processId) return processId;
+            }
+
+            if (request.IsCompleted)
+                throw new InvalidOperationException("The request completed without waiting for the held lock.");
+            await Task.Delay(TimeSpan.FromMilliseconds(20));
+        }
+
+        throw new TimeoutException("No request queued on the held lock.");
+    }
 
     // Every account and transaction as JSON plus its xmin: any write, even of equal values, changes it.
     private static async Task<string> SnapshotAsync(Thm3PostgresFixture fixture)
