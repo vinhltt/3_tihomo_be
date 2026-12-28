@@ -21,8 +21,7 @@ public class UpdateTransactionRequestValidatorTests
         TransactionDate = new DateTime(2026, 10, 9),
         RevenueAmount = 0,
         SpentAmount = 150m,
-        CategoryType = CategoryType.Expense,
-        Balance = 0
+        CategoryType = CategoryType.Expense
     };
 
     /// <summary>
@@ -41,49 +40,6 @@ public class UpdateTransactionRequestValidatorTests
         // Assert
         result.ShouldNotHaveAnyValidationErrors();
     }
-
-    /// <summary>
-    /// A negative running Balance is a valid frontend payload (EN)<br />
-    /// Balance âm là payload frontend hợp lệ (VI)
-    /// </summary>
-    [Theory]
-    [InlineData(-1)]
-    [InlineData(-100.5)]
-    [InlineData(0)]
-    public void Validator_Should_Accept_Any_Balance_Including_Negative(double balance)
-    {
-        // Arrange
-        var request = CreateValidRequest();
-        request.Balance = (decimal)balance;
-
-        // Act
-        var result = _validator.TestValidate(request);
-
-        // Assert
-        result.ShouldNotHaveValidationErrorFor(x => x.Balance);
-        result.IsValid.Should().BeTrue();
-    }
-
-    /// <summary>
-    /// The client Balance is ignored, so a missing or unstorable one is not an error (EN)<br />
-    /// Balance của client bị bỏ qua, nên thiếu hoặc vượt miền lưu không phải là lỗi (VI)
-    /// </summary>
-    [Theory]
-    [MemberData(nameof(IgnoredBalances))]
-    public void Validator_Should_Accept_A_Missing_Or_Unstorable_Balance(decimal? balance)
-    {
-        // Arrange
-        var request = CreateValidRequest();
-        request.Balance = balance;
-
-        // Act
-        var result = _validator.TestValidate(request);
-
-        // Assert
-        result.IsValid.Should().BeTrue();
-    }
-
-    public static TheoryData<decimal?> IgnoredBalances => new() { null, 100000000000000000000m };
 
     public static TheoryData<decimal?> StorableBalances =>
         new() { null, 0m, -150.50m, 9999999999999999.99m, -9999999999999999.99m };

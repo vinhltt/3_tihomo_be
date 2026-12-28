@@ -99,7 +99,6 @@ public class TransactionServiceDebtLockTests
         TransactionDate = stored.TransactionDate,
         RevenueAmount = stored.RevenueAmount,
         SpentAmount = stored.SpentAmount,
-        Balance = stored.Balance,
         CategoryType = stored.CategoryType,
         Description = "Edited description"
     };

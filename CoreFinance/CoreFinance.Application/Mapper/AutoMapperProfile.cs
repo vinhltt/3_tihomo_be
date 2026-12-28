@@ -26,14 +26,12 @@ public class AutoMapperProfile : Profile
         CreateMap<Account, AccountUpdateRequest>().ReverseMap();
         CreateMap<Account, AccountViewModel>().ReverseMap();
         CreateMap<Account, AccountSelectionViewModel>().ReverseMap();
-        // Only the system writes Balance: the value a client sends is dropped.
-        CreateMap<Transaction, TransactionCreateRequest>().ReverseMap()
-            .ForMember(dest => dest.Balance, opt => opt.Ignore());
+        // Only the system writes Balance: no write request carries it, so these maps leave it untouched.
+        CreateMap<Transaction, TransactionCreateRequest>().ReverseMap();
         // The owner comes from the stored row, never from the update form. An omitted No, BalanceManual or BalanceBank
         // keeps the stored one.
         CreateMap<Transaction, TransactionUpdateRequest>().ReverseMap()
             .ForMember(dest => dest.UserId, opt => opt.Ignore())
-            .ForMember(dest => dest.Balance, opt => opt.Ignore())
             .ForMember(dest => dest.No, opt => opt.Condition(src => src.No.HasValue))
             .ForMember(dest => dest.BalanceManual, opt => opt.Condition(src => src.BalanceManual.HasValue))
             .ForMember(dest => dest.BalanceBank, opt => opt.Condition(src => src.BalanceBank.HasValue));

@@ -47,12 +47,6 @@ public class TransactionCreateRequest : BaseCreateRequest, IUserRequest
     public string? Description { get; set; }
 
     /// <summary>
-    ///     Ignored: only the system writes the balance after a transaction. (EN)<br />
-    ///     Bị bỏ qua: chỉ hệ thống ghi số dư sau giao dịch. (VI)
-    /// </summary>
-    public decimal? Balance { get; set; }
-
-    /// <summary>
     ///     The provisional balance calculated by the user or the client (optional). (EN)<br />
     ///     Số dư tạm do người dùng hoặc client tự tính (tùy chọn). (VI)
     /// </summary>

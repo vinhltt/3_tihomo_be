@@ -85,14 +85,17 @@ public sealed class BalanceContractPostgresTests
 
     /// <summary>
     ///     (EN) A create that sends `Balance` succeeds and stores an empty balance, even for a value the column could not
-    ///     hold.<br />
-    ///     (VI) Tạo giao dịch có gửi `Balance` vẫn thành công và lưu số dư trống, kể cả giá trị cột không chứa nổi.
+    ///     hold, text that is not a number or an empty string.<br />
+    ///     (VI) Tạo giao dịch có gửi `Balance` vẫn thành công và lưu số dư trống, kể cả giá trị cột không chứa nổi, chuỗi
+    ///     không phải số hoặc chuỗi rỗng.
     /// </summary>
     [Theory]
     [InlineData("955000")]
     [InlineData("0")]
     [InlineData("-1")]
     [InlineData("100000000000000000000")]
+    [InlineData("not-a-number")]
+    [InlineData("")]
     public async Task Create_Should_Succeed_And_Leave_Balance_Empty_When_The_Client_Sends_Balance(string balance)
     {
         // Arrange
@@ -139,15 +142,18 @@ public sealed class BalanceContractPostgresTests
     }
 
     /// <summary>
-    ///     (EN) An update keeps the stored `Balance` whether the form sends another value, zero or nothing, while the rest
-    ///     of the edit is applied.<br />
-    ///     (VI) Sửa giao dịch giữ `Balance` đang lưu dù form gửi giá trị khác, số 0 hay không gửi, còn phần sửa khác vẫn
-    ///     được lưu.
+    ///     (EN) An update keeps the stored `Balance` whether the form sends another value, zero, a value the column could
+    ///     not hold, text that is not a number, an empty string or nothing, while the rest of the edit is applied.<br />
+    ///     (VI) Sửa giao dịch giữ `Balance` đang lưu dù form gửi giá trị khác, số 0, giá trị cột không chứa nổi, chuỗi
+    ///     không phải số, chuỗi rỗng hay không gửi, còn phần sửa khác vẫn được lưu.
     /// </summary>
     [Theory]
     [InlineData("123456")]
     [InlineData("0")]
     [InlineData(null)]
+    [InlineData("100000000000000000000")]
+    [InlineData("not-a-number")]
+    [InlineData("")]
     public async Task Update_Should_Keep_The_Stored_Balance_Whatever_The_Client_Sends(string? balance)
     {
         // Arrange
