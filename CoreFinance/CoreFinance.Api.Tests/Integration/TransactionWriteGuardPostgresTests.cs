@@ -241,6 +241,65 @@ public sealed class TransactionWriteGuardPostgresTests
         }
     }
 
+    /// <summary>
+    ///     (EN) A filter without `orders`, omitted or empty, sorts by date and time, then `No`, then id, all descending,
+    ///     and its pages hold every row once.<br />
+    ///     (VI) Filter không gửi `orders`, bỏ hẳn hoặc rỗng, xếp theo ngày giờ, rồi `No`, rồi id, đều giảm dần, và các
+    ///     trang chứa mỗi row đúng một lần.
+    /// </summary>
+    [Fact]
+    public async Task Filter_Should_Page_By_TransactionDate_No_Id_Descending_When_Orders_Are_Not_Sent()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var api = await fixture.LoginAsync("guard-default-order");
+        var accountId = await api.CreateAccountAsync("Default order account");
+
+        // Ids are fixed with SQL so that the order of rows with an equal date and `No` is known in advance.
+        async Task<Guid> SeedAsync(int idNumber, DateTime date, double no)
+        {
+            var created = await CreateTransactionAsync(api, accountId, date, no);
+            var id = new Guid($"00000000-0000-0000-0000-{idNumber:D12}");
+            await fixture.ExecuteSqlAsync("UPDATE transactions SET id = @id WHERE id = @created",
+                new NpgsqlParameter("id", id), new NpgsqlParameter("created", created));
+            return id;
+        }
+
+        // Inserted out of order: neither the insert sequence nor the ids alone give the expected list.
+        var tiedMiddle = await SeedAsync(5, OnInitDate, 2);
+        var earlierDay = await SeedAsync(2, OnInitDate.AddDays(-1), 9);
+        var laterTime = await SeedAsync(3, OnInitDate.AddHours(1), 0.5);
+        var tiedHigh = await SeedAsync(6, OnInitDate, 2);
+        var lowestNo = await SeedAsync(7, OnInitDate, 1);
+        var tiedLow = await SeedAsync(4, OnInitDate, 2);
+        var highestNo = await SeedAsync(1, OnInitDate, 5);
+        // Pages of three split the tied rows between the first and the second page.
+        Guid[] expected = [laterTime, highestNo, tiedHigh, tiedMiddle, tiedLow, lowestNo, earlierDay];
+        (string Name, Func<object, object> Body)[] requests =
+        [
+            ("omitted", pagination => new { pagination }),
+            ("empty", pagination => new { orders = Array.Empty<object>(), pagination })
+        ];
+
+        foreach (var (name, body) in requests)
+        {
+            var listed = new List<Guid>();
+            for (var pageIndex = 1; pageIndex <= 3; pageIndex++)
+            {
+                // Act
+                var reply = await ReplyAsync(api.PostJsonAsync($"{TransactionRoute}/filter",
+                    body(new { pageIndex, pageSize = 3 })));
+
+                // Assert
+                reply.Status.Should().Be(HttpStatusCode.OK, reply.Raw);
+                listed.AddRange(reply.Json.GetProperty("data").EnumerateArray()
+                    .Select(row => row.GetProperty("id").GetGuid()));
+            }
+
+            listed.Should().Equal(expected, $"orders {name}");
+        }
+    }
+
     // ------------------------------------------------------------------ account lock
 
     /// <summary>

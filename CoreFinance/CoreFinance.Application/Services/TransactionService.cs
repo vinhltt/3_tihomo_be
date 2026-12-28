@@ -14,6 +14,7 @@ using Microsoft.Extensions.Logging;
 using Shared.Contracts.Exceptions;
 using Shared.EntityFramework.BaseEfModels;
 using Shared.EntityFramework.EntityFrameworkUtilities;
+using Shared.EntityFramework.Enums;
 
 namespace CoreFinance.Application.Services;
 
@@ -35,8 +36,10 @@ public class TransactionService(
     private readonly IUnitOfWork _unitOfWork = unitOfWork;
 
     /// <summary>
-    ///     (EN) Gets a paginated list of transactions based on a filter request.<br />
-    ///     (VI) Lấy danh sách giao dịch có phân trang dựa trên yêu cầu lọc.
+    ///     (EN) Gets a paginated list of transactions based on a filter request. A request without orders is listed by
+    ///     TransactionDate, then No, then Id, all descending; sent orders are kept as they are.<br />
+    ///     (VI) Lấy danh sách giao dịch có phân trang dựa trên yêu cầu lọc. Request không gửi orders được xếp theo
+    ///     TransactionDate, rồi No, rồi Id, đều giảm dần; orders đã gửi được giữ nguyên.
     /// </summary>
     /// <param name="request">The filter request body.</param>
     /// <returns>A paginated list of transaction view models.</returns>
@@ -51,6 +54,15 @@ public class TransactionService(
             query = query.Where(e => e.Description != null
                                      && (e.Description.ToLower().Contains(request.SearchValue.ToLower())
                                          || e.CategorySummary!.ToLower().Contains(request.SearchValue.ToLower())));
+
+        // Without orders the query has no ORDER BY, so pages could repeat or skip rows.
+        if (request.Orders?.Any() != true)
+            request.Orders =
+            [
+                new SortDescriptor { Field = nameof(TransactionViewModel.TransactionDate), Direction = SortDirection.Desc },
+                new SortDescriptor { Field = nameof(TransactionViewModel.No), Direction = SortDirection.Desc },
+                new SortDescriptor { Field = nameof(TransactionViewModel.Id), Direction = SortDirection.Desc }
+            ];
 
         // Clamp pageIndex: ToPagingAsync throws when the page is past the end. Count after Filter, which it applies internally.
         var total = await query.Filter(request.Filter).CountAsync();
