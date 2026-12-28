@@ -1,10 +1,15 @@
+using System.Linq.Expressions;
 using AutoMapper;
 using CoreFinance.Application.Services;
 using CoreFinance.Application.Tests.Helpers;
 using CoreFinance.Application.Utilities;
 using CoreFinance.Application.Validators;
+using CoreFinance.Domain.BaseRepositories;
+using CoreFinance.Domain.Entities;
 using CoreFinance.Domain.UnitOfWorks;
 using Microsoft.Extensions.Logging;
+using MockQueryable;
+using Moq;
 
 namespace CoreFinance.Application.Tests.AccountServiceTests;
 
@@ -34,8 +39,17 @@ public partial class AccountServiceTests
     private static AccountService CreateService(IMapper mapper, IUnitOfWork unitOfWork,
         ILogger<AccountService> logger)
     {
+        // A changed InitialBalance or InitDate marks the account for recalculation; no account has a mark yet.
+        var marks = new Mock<IBaseRepository<AccountBalanceState, Guid>>();
+        marks.Setup(r => r.GetQueryableTable(It.IsAny<Expression<Func<AccountBalanceState, object>>[]>()))
+            .Returns(() => new List<AccountBalanceState>().BuildMock());
+        marks.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<AccountBalanceState, object>>[]>()))
+            .Returns(() => new List<AccountBalanceState>().BuildMock());
+        marks.Setup(r => r.CreateAsync(It.IsAny<AccountBalanceState>(), It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        Mock.Get(unitOfWork).Setup(u => u.Repository<AccountBalanceState, Guid>()).Returns(marks.Object);
+        var timeProvider = new FixedTimeProvider(ClockInstant);
         return new AccountService(mapper, unitOfWork, logger, new CreateAccountRequestValidator(),
-            new UpdateAccountRequestValidator(), new TransactionWriteGuard(unitOfWork),
-            new BusinessCalendar(new FixedTimeProvider(ClockInstant)));
+            new UpdateAccountRequestValidator(), new TransactionWriteGuard(unitOfWork, timeProvider),
+            new BusinessCalendar(timeProvider));
     }
 }

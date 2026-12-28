@@ -3,6 +3,7 @@ using CoreFinance.Application.Exceptions;
 using CoreFinance.Application.Utilities;
 using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
+using CoreFinance.Domain.Enums;
 using CoreFinance.Domain.UnitOfWorks;
 using FluentValidation;
 using FluentValidation.Results;
@@ -11,16 +12,20 @@ using Microsoft.EntityFrameworkCore;
 namespace CoreFinance.Application.Services;
 
 /// <summary>
-///     (EN) The checks every transaction write path shares: the per-account lock, the owned account, its InitDate and the
-///     next No of a day. Callers hold an open database transaction and take the lock before they read the account.<br />
-///     (VI) Các bước kiểm mà mọi đường ghi giao dịch dùng chung: khóa theo account, account thuộc owner, InitDate của nó và
-///     No kế tiếp trong ngày. Bên gọi đang mở transaction cơ sở dữ liệu và lấy khóa trước khi đọc account.
+///     (EN) What every transaction write path shares: the per-account lock, the owned account, its InitDate, the next No
+///     of a day and the recalculation mark. Callers hold an open database transaction; creates and edits take the lock
+///     before they read the account, confirm and debt linking only after their checks.<br />
+///     (VI) Phần mà mọi đường ghi giao dịch dùng chung: khóa theo account, account thuộc owner, InitDate của nó, No kế
+///     tiếp trong ngày và dấu tính lại. Bên gọi đang mở transaction cơ sở dữ liệu; tạo và sửa lấy khóa trước khi đọc
+///     account, confirm và liên kết nợ chỉ lấy khóa sau khi kiểm xong.
 /// </summary>
 /// <param name="unitOfWork">(EN) The unit of work of the current write.<br />(VI) Unit of work của thao tác ghi hiện tại.</param>
-public class TransactionWriteGuard(IUnitOfWork unitOfWork)
+/// <param name="timeProvider">(EN) The clock of the mark's due time.<br />(VI) Đồng hồ cho thời điểm đến hạn của dấu.</param>
+public class TransactionWriteGuard(IUnitOfWork unitOfWork, TimeProvider timeProvider)
 {
     private const string AccountLockResource = "account";
     private static readonly TimeSpan AccountLockTimeout = TimeSpan.FromSeconds(5);
+    private static readonly TimeSpan RecalculationQuietTime = TimeSpan.FromSeconds(10);
 
     /// <summary>
     ///     (EN) Locks the accounts until the current transaction ends, always in id order so that two writers over the same
@@ -99,5 +104,49 @@ public class TransactionWriteGuard(IUnitOfWork unitOfWork)
             .Where(row => row.AccountId == accountId && row.TransactionDate >= from && row.TransactionDate < to)
             .MaxAsync(row => row.No, cancellationToken);
         return (last ?? 0) + 1;
+    }
+
+    /// <summary>
+    ///     (EN) Marks the balances of the account for recalculation from a position, due ten seconds from now, and saves the
+    ///     mark in the current database transaction. An earlier position of a pending or failed mark is kept. Call it while
+    ///     holding the account lock. A null or empty account id is skipped.<br />
+    ///     (VI) Đánh dấu cần tính lại số dư của account từ một vị trí, đến hạn sau mười giây, và lưu dấu trong transaction cơ
+    ///     sở dữ liệu hiện tại. Vị trí sớm hơn của dấu đang chờ hoặc lỗi được giữ. Gọi khi đang giữ khóa account. Id account
+    ///     null hoặc rỗng được bỏ qua.
+    /// </summary>
+    /// <param name="accountId">(EN) The account whose balances are stale.<br />(VI) Account có số dư đã cũ.</param>
+    /// <param name="from">
+    ///     (EN) The date of the earliest changed transaction; null means from the first one.<br />
+    ///     (VI) Ngày của giao dịch sớm nhất bị đổi; null nghĩa là từ dòng đầu.
+    /// </param>
+    /// <param name="cancellationToken">(EN) Cancels the write.<br />(VI) Hủy thao tác ghi.</param>
+    public async Task MarkForRecalculationAsync(Guid? accountId, DateTime? from,
+        CancellationToken cancellationToken = default)
+    {
+        if (accountId is not { } id || id == Guid.Empty) return;
+        var marks = unitOfWork.Repository<AccountBalanceState, Guid>();
+        var mark = await marks.GetQueryableTable()
+            .SingleOrDefaultAsync(state => state.AccountId == id, cancellationToken);
+        var dueAt = timeProvider.GetUtcNow().UtcDateTime + RecalculationQuietTime;
+
+        if (mark == null)
+        {
+            await marks.CreateAsync(new AccountBalanceState
+            {
+                AccountId = id,
+                Status = BalanceRecalculationStatus.Pending,
+                RecalculateFrom = from,
+                DueAt = dueAt
+            }, cancellationToken);
+            return;
+        }
+
+        // An unfinished mark only widens: the earlier position wins and null, the first row, beats every date.
+        if (mark.Status == BalanceRecalculationStatus.UpToDate || from == null || from < mark.RecalculateFrom)
+            mark.RecalculateFrom = from;
+        mark.Status = BalanceRecalculationStatus.Pending;
+        mark.FailureCount = 0;
+        mark.DueAt = dueAt;
+        await marks.UpdateAsync(mark, cancellationToken);
     }
 }

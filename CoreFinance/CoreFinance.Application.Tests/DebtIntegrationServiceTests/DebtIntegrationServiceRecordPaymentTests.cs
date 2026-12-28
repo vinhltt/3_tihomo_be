@@ -958,16 +958,18 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
     // ------------------------------------------------------------------ account lock and InitDate
 
     /// <summary>
-    ///     (EN) Creating a debt transaction and deleting the debt's disbursement take the debt lock first and then the
-    ///     account lock with a five-second limit, both before the save.<br />
-    ///     (VI) Tạo giao dịch nợ và xóa giải ngân của khoản lấy khóa khoản trước, rồi khóa account với giới hạn năm giây,
-    ///     cả hai trước khi lưu.
+    ///     (EN) Creating a debt transaction, linking an existing one and deleting the debt's disbursement take the debt
+    ///     lock first and then the account lock with a five-second limit, both before the save.<br />
+    ///     (VI) Tạo giao dịch nợ, liên kết giao dịch có sẵn và xóa giải ngân của khoản lấy khóa khoản trước, rồi khóa
+    ///     account với giới hạn năm giây, cả hai trước khi lưu.
     /// </summary>
     [Theory]
     [InlineData("payment")]
     [InlineData("disbursement")]
+    [InlineData("link payment")]
+    [InlineData("link disbursement")]
     [InlineData("delete")]
-    public async Task DebtWrite_ShouldLockTheDebtThenTheAccount_WhenItCreatesOrDeletesATransaction(string operation)
+    public async Task DebtWrite_ShouldLockTheDebtThenTheAccount_WhenItCreatesLinksOrDeletesATransaction(string operation)
     {
         // Arrange
         var harness = DebtHarnessFor(operation);
@@ -1018,6 +1020,8 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
     [Theory]
     [InlineData("payment")]
     [InlineData("disbursement")]
+    [InlineData("link payment")]
+    [InlineData("link disbursement")]
     [InlineData("delete")]
     public async Task DebtWrite_ShouldReturnConcurrencyConflictAndWriteNothing_WhenTheAccountIsBusy(string operation)
     {
@@ -1088,14 +1092,20 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
         harness.CreatedTransactions.Should().ContainSingle();
     }
 
-    // Delete starts from the disbursement the system created; the two records start from an empty ledger.
-    private static DebtServiceHarness DebtHarnessFor(string operation) => operation == "delete"
-        ? new DebtServiceHarness(transactions:
+    // Delete starts from the disbursement the system created, a link from an unlinked transaction, and the two records
+    // that create from an empty ledger.
+    private static DebtServiceHarness DebtHarnessFor(string operation) => operation switch
+    {
+        "delete" => new DebtServiceHarness(transactions:
         [
             DebtServiceHarness.Linked(DebtServiceHarness.ExistingTransaction(spent: 0m, revenue: 5000m), DebtId, DebtId,
                 DebtLinkKind.Disbursement, DebtId)
-        ])
-        : new DebtServiceHarness();
+        ]),
+        "link payment" => new DebtServiceHarness(transactions: [DebtServiceHarness.ExistingTransaction()]),
+        "link disbursement" => new DebtServiceHarness(transactions:
+            [DebtServiceHarness.ExistingTransaction(spent: 0m, revenue: 5000m)]),
+        _ => new DebtServiceHarness()
+    };
 
     private static async Task<(ExpectedTransactionActionOutcome Outcome, string? Code, string? Message)>
         RunAccountWriteAsync(DebtServiceHarness harness, string operation)
@@ -1113,6 +1123,13 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
                         Date = "2026-11-20", DebtName = "Car loan"
                     });
                 return (disbursement.Outcome, disbursement.Code, disbursement.Message);
+            case "link payment":
+                var linked = await harness.Integration.RecordPaymentAsync(DebtId, PaymentId, LinkRequest(ExistingId));
+                return (linked.Outcome, linked.Code, linked.Message);
+            case "link disbursement":
+                var linkedDisbursement = await harness.Integration.RecordDisbursementAsync(DebtId,
+                    LinkDisbursement(ExistingId));
+                return (linkedDisbursement.Outcome, linkedDisbursement.Code, linkedDisbursement.Message);
             case "delete":
                 var deleted = await harness.Integration.DeleteAsync(DebtId);
                 return (deleted.Outcome, deleted.Code, deleted.Message);
@@ -1361,10 +1378,12 @@ internal sealed class DebtServiceHarness
         var transactionRepository = RepositoryMock(Transactions, CreatedTransactions);
         var periodRepository = RepositoryMock(Periods, CreatedPeriods);
         var accountRepository = RepositoryMock(Accounts, []);
+        var markRepository = RepositoryMock(Marks, []);
 
         UnitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(transactionRepository.Object);
         UnitOfWork.Setup(u => u.Repository<ExpectedTransaction, Guid>()).Returns(periodRepository.Object);
         UnitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(accountRepository.Object);
+        UnitOfWork.Setup(u => u.Repository<AccountBalanceState, Guid>()).Returns(markRepository.Object);
         UnitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .Callback(() => Calls.Add("save")).ReturnsAsync(1);
         var transactionIsOpen = false;
@@ -1393,7 +1412,8 @@ internal sealed class DebtServiceHarness
 
         Integration = new DebtIntegrationService(UnitOfWork.Object, new DebtPaymentRecordRequestValidator(),
             new DebtDisbursementRequestValidator(), transactionValidator ?? new CreateTransactionRequestValidator(),
-            TestHelpers.CreateMapper(), IntegrationLogger.Object, new TransactionWriteGuard(UnitOfWork.Object));
+            TestHelpers.CreateMapper(), IntegrationLogger.Object,
+            new TransactionWriteGuard(UnitOfWork.Object, TimeProvider.System));
         Schedules = new DebtInstallmentService(UnitOfWork.Object, new DebtScheduleRequestValidator(),
             new DebtInstallmentAdjustRequestValidator(), new DebtLabelsRequestValidator(),
             new Mock<ILogger<DebtInstallmentService>>().Object);
@@ -1402,6 +1422,7 @@ internal sealed class DebtServiceHarness
     public List<Transaction> Transactions { get; }
     public List<ExpectedTransaction> Periods { get; }
     public List<Account> Accounts { get; }
+    public List<AccountBalanceState> Marks { get; } = [];
     public List<Transaction> CreatedTransactions { get; } = [];
     public List<ExpectedTransaction> CreatedPeriods { get; } = [];
     public List<string> Calls { get; } = [];
@@ -1470,7 +1491,7 @@ internal sealed class DebtServiceHarness
         DebtCounterparty = debtId == null ? null : "Bank A"
     };
 
-    public string Snapshot() => JsonSerializer.Serialize(new object[] { Transactions, Periods, Accounts });
+    public string Snapshot() => JsonSerializer.Serialize(new object[] { Transactions, Periods, Accounts, Marks });
 
     /// <summary>
     ///     (EN) A rejected call: no row changed or created, nothing saved and nothing committed.<br />

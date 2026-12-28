@@ -113,6 +113,7 @@ public class TransactionService(
 
         await _unitOfWork.Repository<Transaction, Guid>().CreateAsync(entity);
         await _unitOfWork.SaveChangesAsync();
+        await writeGuard.MarkForRecalculationAsync(entity.AccountId, entity.TransactionDate);
 
         return Mapper.Map<TransactionViewModel>(entity);
     }
@@ -171,10 +172,25 @@ public class TransactionService(
                 BusinessCalendar.DateOf(entity.TransactionDate))
                 TransactionWriteGuard.EnsureNotBeforeInitDate(account, request.TransactionDate);
 
+            // Read before mapping: the request overwrites the tracked entity.
+            var (oldAccountId, oldDate) = (entity.AccountId, entity.TransactionDate);
+            var (oldSpent, oldRevenue, oldNo) = (entity.SpentAmount, entity.RevenueAmount, entity.No);
             Mapper.Map(request, entity);
 
             if (await _unitOfWork.Repository<Transaction, Guid>().UpdateAsync(entity) == 0)
                 throw new UpdateFailedException(CoreFinanceMessages.EntityUpdateFailed);
+
+            if (entity.AccountId != oldAccountId)
+            {
+                await writeGuard.MarkForRecalculationAsync(oldAccountId, oldDate);
+                await writeGuard.MarkForRecalculationAsync(entity.AccountId, entity.TransactionDate);
+            }
+            else if (entity.SpentAmount != oldSpent || entity.RevenueAmount != oldRevenue ||
+                     entity.TransactionDate != oldDate || entity.No != oldNo)
+            {
+                await writeGuard.MarkForRecalculationAsync(entity.AccountId,
+                    entity.TransactionDate < oldDate ? entity.TransactionDate : oldDate);
+            }
 
             return Mapper.Map<TransactionViewModel>(entity);
         });
@@ -201,7 +217,9 @@ public class TransactionService(
                      ?? throw new EntityNotFoundException(string.Format(CoreFinanceMessages.EntityNotFoundFormat, id));
         ThrowIfDebtLinked(entity);
         await writeGuard.LockAccountsAsync([entity.AccountId]);
-        return await base.DeleteSoftAsync(id);
+        var affected = await base.DeleteSoftAsync(id);
+        await writeGuard.MarkForRecalculationAsync(entity.AccountId, entity.TransactionDate);
+        return affected;
     });
 
     /// <inheritdoc />
@@ -222,7 +240,9 @@ public class TransactionService(
             return 0;
         ThrowIfDebtLinked(entity);
         await writeGuard.LockAccountsAsync([entity.AccountId]);
-        return await base.DeleteHardAsync(id);
+        var affected = await base.DeleteHardAsync(id);
+        await writeGuard.MarkForRecalculationAsync(entity.AccountId, entity.TransactionDate);
+        return affected;
     });
 
     private async Task<TResult> InTransactionAsync<TResult>(Func<Task<TResult>> write)

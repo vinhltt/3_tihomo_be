@@ -107,6 +107,10 @@ public partial class ExpectedTransactionServiceTests
             AccountRepository = RepositoryMock(Accounts);
             TemplateRepository = RepositoryMock(Templates);
             ActualRepository = RepositoryMock(ActualTransactions);
+            // The write guard reads and writes the recalculation mark of the account.
+            var markRepository = RepositoryMock(new List<AccountBalanceState>());
+            markRepository.Setup(r => r.CreateAsync(It.IsAny<AccountBalanceState>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(1);
 
             ExpectedRepository.Setup(r => r.CreateAsync(It.IsAny<ExpectedTransaction>(),
                     It.IsAny<CancellationToken>()))
@@ -135,6 +139,7 @@ public partial class ExpectedTransactionServiceTests
             UnitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(AccountRepository.Object);
             UnitOfWork.Setup(u => u.Repository<RecurringTransactionTemplate, Guid>()).Returns(TemplateRepository.Object);
             UnitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(ActualRepository.Object);
+            UnitOfWork.Setup(u => u.Repository<AccountBalanceState, Guid>()).Returns(markRepository.Object);
             UnitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
             var transactionIsOpen = false;
             UnitOfWork.SetupGet(u => u.HasActiveTransaction).Returns(() => transactionIsOpen);
@@ -145,15 +150,16 @@ public partial class ExpectedTransactionServiceTests
             Transaction.Setup(t => t.RollbackAsync(It.IsAny<CancellationToken>())).Returns(Task.CompletedTask);
             Transaction.Setup(t => t.DisposeAsync()).Returns(ValueTask.CompletedTask);
 
+            var writeGuard = new TransactionWriteGuard(UnitOfWork.Object, TimeProvider.System);
             transactionService ??= new TransactionService(mapper, UnitOfWork.Object,
                 new Mock<ILogger<TransactionService>>().Object, new CreateTransactionRequestValidator(),
-                new UpdateTransactionRequestValidator(), new TransactionWriteGuard(UnitOfWork.Object));
+                new UpdateTransactionRequestValidator(), writeGuard);
             Service = new ExpectedTransactionService(mapper, UnitOfWork.Object,
                 new Mock<ILogger<ExpectedTransactionService>>().Object, transactionService,
                 new BusinessCalendar(new FixedTimeProvider(utcNow ?? ClockInstant)),
                 new ExpectedTransactionCreateRequestValidator(), new ExpectedTransactionUpdateRequestValidator(),
                 new ConfirmTransactionRequestValidator(), new CancelTransactionRequestValidator(),
-                new AdjustTransactionRequestValidator(), new RecordPaymentRequestValidator());
+                new AdjustTransactionRequestValidator(), new RecordPaymentRequestValidator(), writeGuard);
         }
 
         private void CaptureExpected(ExpectedTransaction entity)

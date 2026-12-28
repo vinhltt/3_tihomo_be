@@ -177,6 +177,7 @@ public class TransactionServiceDebtLockTests
 
             UnitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(Repository.Object);
             UnitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(AccountRepository.Object);
+            UnitOfWork.Setup(u => u.Repository<AccountBalanceState, Guid>()).Returns(TransactionServiceTests.EmptyMarkRepository().Object);
             UnitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
             UnitOfWork.Setup(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(DbTransaction.Object);
@@ -186,7 +187,8 @@ public class TransactionServiceDebtLockTests
 
             Service = new TransactionService(TestHelpers.CreateMapper(), UnitOfWork.Object,
                 new Mock<ILogger<TransactionService>>().Object, new CreateTransactionRequestValidator(),
-                new UpdateTransactionRequestValidator(), new TransactionWriteGuard(UnitOfWork.Object));
+                new UpdateTransactionRequestValidator(),
+                new TransactionWriteGuard(UnitOfWork.Object, TimeProvider.System));
         }
 
         public List<string> RepositoryWrites() => Repository.Invocations.Select(call => call.Method.Name)

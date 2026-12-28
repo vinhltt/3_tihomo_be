@@ -33,7 +33,19 @@ public partial class TransactionServiceTests
     {
         OwnEveryLockedAccount(Mock.Get(unitOfWork));
         return new TransactionService(mapper, unitOfWork, logger, new CreateTransactionRequestValidator(),
-            new UpdateTransactionRequestValidator(), new TransactionWriteGuard(unitOfWork));
+            new UpdateTransactionRequestValidator(), new TransactionWriteGuard(unitOfWork, TimeProvider.System));
+    }
+
+    // The write guard reads and writes the recalculation mark of the account; an account without one starts here.
+    internal static Mock<IBaseRepository<AccountBalanceState, Guid>> EmptyMarkRepository()
+    {
+        var marks = new Mock<IBaseRepository<AccountBalanceState, Guid>>();
+        marks.Setup(r => r.GetQueryableTable(It.IsAny<Expression<Func<AccountBalanceState, object>>[]>()))
+            .Returns(() => new List<AccountBalanceState>().BuildMock());
+        marks.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<AccountBalanceState, object>>[]>()))
+            .Returns(() => new List<AccountBalanceState>().BuildMock());
+        marks.Setup(r => r.CreateAsync(It.IsAny<AccountBalanceState>(), It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        return marks;
     }
 
     // The method tests are not about ownership, so the guard's reads are satisfied here: an account exists once it
@@ -54,6 +66,7 @@ public partial class TransactionServiceTests
                 It.IsAny<Expression<Func<Account, object>>[]>()))
             .ReturnsAsync((Guid id, Expression<Func<Account, object>>[] _) => new Account { Id = id });
         unitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(accountRepository.Object);
+        unitOfWork.Setup(u => u.Repository<AccountBalanceState, Guid>()).Returns(EmptyMarkRepository().Object);
 
         if (unitOfWork.Object.Repository<Transaction, Guid>() is { } transactionRepository)
             Mock.Get(transactionRepository).DefaultValueProvider = new EmptyTransactionQueries();

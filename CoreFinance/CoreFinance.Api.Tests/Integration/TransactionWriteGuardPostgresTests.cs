@@ -367,11 +367,11 @@ public sealed class TransactionWriteGuardPostgresTests
     }
 
     /// <summary>
-    ///     (EN) While the account lock is held elsewhere, every public write (create, update, delete, record payment)
-    ///     gives up after about five seconds with 409 `account_busy` and writes nothing; the same create succeeds once the
-    ///     lock is free.<br />
-    ///     (VI) Khi khóa account đang bị giữ, mọi thao tác ghi công khai (tạo, sửa, xóa, ghi nhận thanh toán) bỏ cuộc sau
-    ///     khoảng năm giây với 409 `account_busy` và không ghi gì; cùng lệnh tạo thành công khi khóa được nhả.
+    ///     (EN) While the account lock is held elsewhere, every public write (create, update, delete, record payment,
+    ///     confirm) gives up after about five seconds with 409 `account_busy` and writes nothing; the same create succeeds
+    ///     once the lock is free.<br />
+    ///     (VI) Khi khóa account đang bị giữ, mọi thao tác ghi công khai (tạo, sửa, xóa, ghi nhận thanh toán, confirm) bỏ
+    ///     cuộc sau khoảng năm giây với 409 `account_busy` và không ghi gì; cùng lệnh tạo thành công khi khóa được nhả.
     /// </summary>
     [Fact]
     public async Task Public_Writes_Should_Return_409_AccountBusy_And_Write_Nothing_When_The_Lock_Wait_Times_Out()
@@ -383,6 +383,8 @@ public sealed class TransactionWriteGuardPostgresTests
         var edited = await CreateTransactionAsync(api, accountId, OnInitDate);
         var deleted = await CreateTransactionAsync(api, accountId, OnInitDate);
         var periodId = await api.CreateExpectedAsync(new DateTime(2026, 5, 10), 100m, accountId: accountId);
+        var actualId = await CreateTransactionAsync(api, accountId, OnInitDate);
+        var confirmedPeriodId = await api.CreateExpectedAsync(new DateTime(2026, 5, 11), 10m, accountId: accountId);
         var before = await SnapshotAsync(fixture);
         await using var held = await AccountLock.HoldAsync(fixture, api.UserId, accountId);
         var watch = Stopwatch.StartNew();
@@ -393,7 +395,8 @@ public sealed class TransactionWriteGuardPostgresTests
             ("create", PostAsync(api, TransactionForm(accountId, OnInitDate))),
             ("update", PutAsync(api, edited, TransactionForm(accountId, OnInitDate, id: edited, description: "Busy"))),
             ("delete", ReplyAsync(api.DeleteAsync($"{TransactionRoute}/{deleted}"))),
-            ("record payment", ReplyAsync(api.RecordPaymentAsync(periodId)))
+            ("record payment", ReplyAsync(api.RecordPaymentAsync(periodId))),
+            ("confirm", ReplyAsync(api.ConfirmExpectedAsync(confirmedPeriodId, actualId)))
         ];
         await Task.WhenAll(requests.Select(request => request.Reply));
         var elapsed = watch.Elapsed;
@@ -410,10 +413,11 @@ public sealed class TransactionWriteGuardPostgresTests
     }
 
     /// <summary>
-    ///     (EN) While the account lock is held elsewhere, the debt writes (payment, disbursement, debt delete) answer 409
-    ///     `concurrency_conflict`, which the caller treats as temporary, and write nothing.<br />
-    ///     (VI) Khi khóa account đang bị giữ, các thao tác ghi nợ (thanh toán, giải ngân, xóa khoản) trả 409
-    ///     `concurrency_conflict`, bên gọi coi là tạm thời, và không ghi gì.
+    ///     (EN) While the account lock is held elsewhere, the debt writes (payment, disbursement, linking an existing
+    ///     transaction as either, debt delete) answer 409 `concurrency_conflict`, which the caller treats as temporary, and
+    ///     write nothing.<br />
+    ///     (VI) Khi khóa account đang bị giữ, các thao tác ghi nợ (thanh toán, giải ngân, liên kết giao dịch có sẵn làm
+    ///     một trong hai, xóa khoản) trả 409 `concurrency_conflict`, bên gọi coi là tạm thời, và không ghi gì.
     /// </summary>
     [Fact]
     public async Task Debt_Writes_Should_Return_409_ConcurrencyConflict_And_Write_Nothing_When_The_Lock_Wait_Times_Out()
@@ -426,6 +430,8 @@ public sealed class TransactionWriteGuardPostgresTests
         var existing = await ReplyAsync(api.PostJsonAsync(DisbursementPath(debtId),
             DisbursementBody(accountId, "2026-05-10")));
         existing.Status.Should().Be(HttpStatusCode.OK, existing.Raw);
+        var paid = await CreateTransactionAsync(api, accountId, OnInitDate, spent: 850m);
+        var received = await CreateTransactionAsync(api, accountId, OnInitDate, spent: 0m, revenue: 5000m);
         var before = await SnapshotAsync(fixture);
         await using var held = await AccountLock.HoldAsync(fixture, api.UserId, accountId);
         var watch = Stopwatch.StartNew();
@@ -437,7 +443,11 @@ public sealed class TransactionWriteGuardPostgresTests
                 PaymentBody(accountId, "2026-05-10")))),
             ("disbursement", ReplyAsync(api.PostJsonAsync(DisbursementPath(Guid.NewGuid()),
                 DisbursementBody(accountId, "2026-05-10")))),
-            ("delete debt", ReplyAsync(api.DeleteAsync($"{DebtRoute}/{debtId}")))
+            ("delete debt", ReplyAsync(api.DeleteAsync($"{DebtRoute}/{debtId}"))),
+            ("link payment", ReplyAsync(api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()),
+                PaymentLinkBody(paid)))),
+            ("link disbursement", ReplyAsync(api.PostJsonAsync(DisbursementPath(Guid.NewGuid()),
+                DisbursementLinkBody(received))))
         ];
         await Task.WhenAll(requests.Select(request => request.Reply));
         var elapsed = watch.Elapsed;
@@ -480,6 +490,69 @@ public sealed class TransactionWriteGuardPostgresTests
         release.Status.Should().Be(HttpStatusCode.OK, release.Raw);
         close.Status.Should().Be(HttpStatusCode.OK, close.Raw);
         watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4.5));
+    }
+
+    /// <summary>
+    ///     (EN) Confirm and linking take the account lock only after their checks: while the lock is held elsewhere every
+    ///     refusal still answers at once with {code,message}, a missing period or transaction 404 before any 400, and
+    ///     nothing is written.<br />
+    ///     (VI) Confirm và liên kết chỉ lấy khóa account sau khi kiểm xong: khi khóa đang bị giữ, mọi từ chối vẫn trả ngay
+    ///     {code,message}, kỳ hoặc giao dịch không tồn tại trả 404 trước mọi 400, và không ghi gì.
+    /// </summary>
+    [Fact]
+    public async Task Confirm_And_Link_Refusals_Should_Answer_Without_Waiting_For_The_Account_Lock()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var api = await fixture.LoginAsync("guard-refuse-before-lock");
+        var accountId = await api.CreateAccountAsync("Refusal account");
+        var free = await CreateTransactionAsync(api, accountId, OnInitDate, spent: 850m);
+        var taken = await CreateTransactionAsync(api, accountId, OnInitDate, spent: 850m);
+        var takenBy = await api.CreateExpectedAsync(new DateTime(2026, 5, 10), 10m, accountId: accountId);
+        (await ReplyAsync(api.ConfirmExpectedAsync(takenBy, taken))).Status.Should().Be(HttpStatusCode.OK);
+        var periodId = await api.CreateExpectedAsync(new DateTime(2026, 5, 11), 10m, accountId: accountId);
+        var linked = await ReplyAsync(api.PostJsonAsync(DisbursementPath(Guid.NewGuid()),
+            DisbursementBody(accountId, "2026-05-10")));
+        linked.Status.Should().Be(HttpStatusCode.OK, linked.Raw);
+        var linkedId = linked.Json.GetProperty("transactionId").GetGuid();
+        var before = await SnapshotAsync(fixture);
+        await using var held = await AccountLock.HoldAsync(fixture, api.UserId, accountId);
+        (string Name, HttpStatusCode Status, string Code, Func<Task<HttpResponseMessage>> Request)[] requests =
+        [
+            ("confirm a missing period with an empty actual", HttpStatusCode.NotFound, "expected_transaction_not_found",
+                () => api.ConfirmExpectedAsync(Guid.NewGuid(), Guid.Empty)),
+            ("confirm with an empty actual", HttpStatusCode.BadRequest, "invalid_actual_transaction",
+                () => api.ConfirmExpectedAsync(periodId, Guid.Empty)),
+            ("confirm with a missing actual", HttpStatusCode.NotFound, "actual_transaction_not_found",
+                () => api.ConfirmExpectedAsync(periodId, Guid.NewGuid())),
+            ("confirm with a debt-linked actual", HttpStatusCode.Conflict, "debt_linked_transaction",
+                () => api.ConfirmExpectedAsync(periodId, linkedId)),
+            ("confirm with a linked actual", HttpStatusCode.Conflict, "already_linked",
+                () => api.ConfirmExpectedAsync(periodId, taken)),
+            ("link a missing transaction with an invalid amount", HttpStatusCode.NotFound,
+                "actual_transaction_not_found", () => api.PostJsonAsync(
+                    PaymentPath(Guid.NewGuid(), Guid.NewGuid()), PaymentLinkBody(Guid.NewGuid(), principal: -1m))),
+            ("link another amount", HttpStatusCode.BadRequest, "debt_transaction_amount_mismatch",
+                () => api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()),
+                    PaymentLinkBody(free, principal: 1m))),
+            ("link a confirmed transaction", HttpStatusCode.Conflict, "already_linked",
+                () => api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()), PaymentLinkBody(taken)))
+        ];
+        var watch = Stopwatch.StartNew();
+
+        foreach (var (name, status, code, request) in requests)
+        {
+            // Act
+            var reply = await ReplyAsync(request());
+
+            // Assert
+            AssertError(reply, status, code, name);
+            reply.Json.EnumerateObject().Select(property => property.Name).Should()
+                .BeEquivalentTo(["code", "message"], name);
+        }
+
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4.5), "no refusal waits for the five-second lock");
+        (await SnapshotAsync(fixture)).Should().Be(before);
     }
 
     /// <summary>
@@ -761,14 +834,10 @@ public sealed class TransactionWriteGuardPostgresTests
 
         // Act
         var confirm = await ReplyAsync(api.ConfirmExpectedAsync(periodId, confirmed));
-        var payment = await ReplyAsync(api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()), new
-        {
-            mode = "link", direction = "borrow", principal = 800m, interest = 50m, transactionId = paid
-        }));
-        var disbursement = await ReplyAsync(api.PostJsonAsync(DisbursementPath(Guid.NewGuid()), new
-        {
-            mode = "link", direction = "borrow", amount = 5000m, transactionId = received
-        }));
+        var payment = await ReplyAsync(api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()),
+            PaymentLinkBody(paid)));
+        var disbursement = await ReplyAsync(api.PostJsonAsync(DisbursementPath(Guid.NewGuid()),
+            DisbursementLinkBody(received)));
 
         // Assert
         confirm.Status.Should().Be(HttpStatusCode.OK, confirm.Raw);
@@ -1179,6 +1248,12 @@ public sealed class TransactionWriteGuardPostgresTests
     private static object DisbursementBody(Guid accountId, string date, decimal amount = 5000m) =>
         new { mode = "create", direction = "borrow", amount, accountId, date, debtName = "Car loan" };
 
+    private static object PaymentLinkBody(Guid transactionId, decimal principal = 800m) =>
+        new { mode = "link", direction = "borrow", principal, interest = 50m, transactionId };
+
+    private static object DisbursementLinkBody(Guid transactionId) =>
+        new { mode = "link", direction = "borrow", amount = 5000m, transactionId };
+
     // ------------------------------------------------------------------ replies
 
     private sealed record Reply(HttpStatusCode Status, string Raw, JsonElement Json)
@@ -1253,7 +1328,8 @@ public sealed class TransactionWriteGuardPostgresTests
         fixture.ExecuteSqlAsync("UPDATE accounts SET init_date = @initDate WHERE id = @id",
             new NpgsqlParameter("initDate", initDate), new NpgsqlParameter("id", accountId));
 
-    // Every account, transaction and period as JSON plus its xmin: any write, even of equal values, changes it.
+    // Every account, transaction, period and recalculation mark as JSON plus its xmin: any write, even of equal values,
+    // changes it.
     private static async Task<string> SnapshotAsync(Thm3PostgresFixture fixture)
     {
         await using var connection = await fixture.OpenConnectionAsync();
@@ -1262,6 +1338,7 @@ public sealed class TransactionWriteGuardPostgresTests
                 SELECT to_jsonb(a)::text || ':' || a.xmin::text AS entry FROM accounts a
                 UNION ALL SELECT to_jsonb(t)::text || ':' || t.xmin::text FROM transactions t
                 UNION ALL SELECT to_jsonb(e)::text || ':' || e.xmin::text FROM expected_transactions e
+                UNION ALL SELECT to_jsonb(s)::text || ':' || s.xmin::text FROM account_balance_states s
             ) AS rows
             """, connection);
         return (string)(await command.ExecuteScalarAsync())!;

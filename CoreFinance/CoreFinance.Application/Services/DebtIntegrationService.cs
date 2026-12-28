@@ -141,8 +141,11 @@ public class DebtIntegrationService(
         {
             var linked = await Transactions.GetQueryableTable().Where(t => t.DebtId == debtId).ToListAsync(cancellationToken);
             if (linked.Any(t => t.DebtLinkPermanent)) return PermanentlyLocked();
-            await writeGuard.LockAccountsAsync(linked.Where(row => IsOwnDisbursement(row, debtId))
-                .Select(row => row.AccountId).ToList(), cancellationToken);
+            var disbursements = linked.Where(row => IsOwnDisbursement(row, debtId)).ToList();
+            await writeGuard.LockAccountsAsync(disbursements.Select(row => row.AccountId), cancellationToken);
+            // Before the unlinking below, after which a disbursement can no longer be told apart.
+            foreach (var row in disbursements)
+                await writeGuard.MarkForRecalculationAsync(row.AccountId, row.TransactionDate, cancellationToken);
 
             await unitOfWork.CancelPendingInstallmentsAsync(debtId, bySettlement: false, cancellationToken);
             foreach (var row in linked)
@@ -221,7 +224,7 @@ public class DebtIntegrationService(
         }
 
         var sourceAccountId = creates ? accountId : existing?.AccountId;
-        // Only a new transaction takes the account lock, and takes it before the account is read.
+        // A new transaction takes the account lock here, before the account is read; a link takes it after its checks.
         if (creates) await writeGuard.LockAccountsAsync([accountId], cancellationToken);
         var account = sourceAccountId == null
             ? null
@@ -251,6 +254,9 @@ public class DebtIntegrationService(
                 .AnyAsync(i => i.ActualTransactionId == existing.Id, cancellationToken))
             return (null, DebtIntegrationResult<T>.Failure(Outcome.Conflict, CoreFinanceErrorCodes.AlreadyLinked, CoreFinanceMessages.DebtTransactionAlreadyLinked));
 
+        // Marked before the row changes: saving the mark would otherwise save the link with it.
+        await writeGuard.LockAccountsAsync([existing.AccountId], cancellationToken);
+        await writeGuard.MarkForRecalculationAsync(existing.AccountId, existing.TransactionDate, cancellationToken);
         Link(existing, movement);
         existing.Stamp();
         return (existing, null);
@@ -277,6 +283,7 @@ public class DebtIntegrationService(
         row.DebtCreationRef = movement.LinkId;
         row.No = await writeGuard.NextNoAsync(account.Id, date, cancellationToken);
         await Transactions.CreateAsync(row, cancellationToken);
+        await writeGuard.MarkForRecalculationAsync(row.AccountId, row.TransactionDate, cancellationToken);
         return row;
     }
 

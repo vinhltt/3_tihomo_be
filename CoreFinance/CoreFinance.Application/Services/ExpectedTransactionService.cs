@@ -34,7 +34,8 @@ public class ExpectedTransactionService(
     IValidator<ConfirmTransactionRequest> confirmValidator,
     IValidator<CancelTransactionRequest> cancelValidator,
     IValidator<AdjustTransactionRequest> adjustValidator,
-    IValidator<RecordPaymentRequest> paymentValidator)
+    IValidator<RecordPaymentRequest> paymentValidator,
+    TransactionWriteGuard writeGuard)
     : BaseService<ExpectedTransaction, ExpectedTransactionCreateRequest,
             ExpectedTransactionUpdateRequest, ExpectedTransactionViewModel, Guid>(mapper, unitOfWork, logger,
             createValidator, updateValidator),
@@ -389,6 +390,9 @@ public class ExpectedTransactionService(
                     .AnyAsync(t => t.Id != entity.Id && t.ActualTransactionId == actualTransactionId, token))
                 return Failure(entity.Id, ExpectedTransactionActionOutcome.Conflict, CoreFinanceErrorCodes.AlreadyLinked, CoreFinanceMessages.ActualTransactionAlreadyLinked);
 
+            // Marked before the period changes: saving the mark would otherwise save the period with it.
+            await writeGuard.LockAccountsAsync([actual.AccountId], token);
+            await writeGuard.MarkForRecalculationAsync(actual.AccountId, actual.TransactionDate, token);
             Confirm(entity, actualTransactionId);
             return Success(entity, CoreFinanceMessages.ExpectedTransactionConfirmed);
         }, cancellationToken);

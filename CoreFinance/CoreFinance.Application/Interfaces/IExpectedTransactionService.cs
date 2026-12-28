@@ -84,11 +84,13 @@ public interface IExpectedTransactionService : IBaseService<ExpectedTransaction,
     ///     (EN) Amount/date come from the period. The service requires an owned fallback if unbound; a supplied bound
     ///     account must match. The fallback is used for the actual, not rebound onto the period. Transfer is unsupported.
     ///     Manual transaction creation shares the outer UOW, original tracked xmin is retained, and failures roll back
-    ///     actual creation and confirmation together; account balances are not recalculated.<br />
+    ///     actual creation and confirmation together. The new actual marks its account for balance recalculation in the
+    ///     same transaction; the balances themselves are recalculated later.<br />
     ///     (VI) Số tiền/ngày lấy từ kỳ. Dịch vụ yêu cầu tài khoản dự phòng cùng owner nếu chưa gắn tài khoản; tài khoản được
     ///     gửi cho kỳ đã gắn phải khớp. Tài khoản dự phòng chỉ dùng cho giao dịch thực, không gắn lại vào kỳ. Không hỗ trợ Transfer.
     ///     Đường tạo giao dịch tay dùng chung UOW ngoài, giữ xmin gốc đang theo dõi; khi lỗi, việc tạo giao dịch thực và xác nhận
-    ///     cùng rollback; không tính lại số dư tài khoản.
+    ///     cùng rollback. Giao dịch thực mới đánh dấu account của nó cần tính lại số dư trong cùng transaction; số dư được
+    ///     tính lại sau.
     /// </remarks>
     /// <exception cref="OperationCanceledException">(EN) Cancellation is requested before commit.<br />(VI) Có yêu cầu hủy trước commit.</exception>
     /// <exception cref="UnauthorizedAccessException">(EN) No valid current owner exists.<br />(VI) Không có owner hiện tại hợp lệ.</exception>
@@ -176,9 +178,13 @@ public interface IExpectedTransactionService : IBaseService<ExpectedTransaction,
     /// </returns>
     /// <remarks>
     ///     (EN) Creates no actual; Transfer may use this path. Confirmation records processing time and retains original
-    ///     tracked xmin; failures roll back without a cancelled token.<br />
+    ///     tracked xmin. After every check it takes the account lock of the actual and marks that account for balance
+    ///     recalculation from the actual's date; a busy account is a Conflict. Failures roll back without a cancelled
+    ///     token.<br />
     ///     (VI) Không tạo giao dịch thực; Transfer có thể dùng đường này. Xác nhận ghi thời điểm xử lý và giữ xmin gốc
-    ///     đang theo dõi; khi lỗi, rollback không dùng token đã bị hủy.
+    ///     đang theo dõi. Sau khi qua hết kiểm tra, thao tác khóa account của giao dịch thực và đánh dấu account đó cần
+    ///     tính lại số dư từ ngày của giao dịch thực; account đang bận trả Conflict. Khi lỗi, rollback không dùng token đã
+    ///     bị hủy.
     /// </remarks>
     /// <exception cref="OperationCanceledException">(EN) Cancellation is requested before commit.<br />(VI) Có yêu cầu hủy trước commit.</exception>
     /// <exception cref="UnauthorizedAccessException">(EN) No valid current owner exists.<br />(VI) Không có owner hiện tại hợp lệ.</exception>

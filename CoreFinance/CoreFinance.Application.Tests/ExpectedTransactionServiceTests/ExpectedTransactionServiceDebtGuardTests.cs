@@ -150,6 +150,10 @@ public class ExpectedTransactionServiceDebtGuardTests
             PeriodRepository = RepositoryMock(Periods);
             var accountRepository = RepositoryMock(Accounts);
             var actualRepository = RepositoryMock(Actuals);
+            // Confirm marks the account of the actual transaction.
+            var markRepository = RepositoryMock(new List<AccountBalanceState>());
+            markRepository.Setup(r => r.CreateAsync(It.IsAny<AccountBalanceState>(), It.IsAny<CancellationToken>()))
+                .ReturnsAsync(1);
 
             PeriodRepository.Setup(r => r.UpdateAsync(It.IsAny<ExpectedTransaction>(), It.IsAny<CancellationToken>()))
                 .ReturnsAsync(1);
@@ -159,6 +163,7 @@ public class ExpectedTransactionServiceDebtGuardTests
             UnitOfWork.Setup(u => u.Repository<ExpectedTransaction, Guid>()).Returns(PeriodRepository.Object);
             UnitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(accountRepository.Object);
             UnitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(actualRepository.Object);
+            UnitOfWork.Setup(u => u.Repository<AccountBalanceState, Guid>()).Returns(markRepository.Object);
             UnitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
             UnitOfWork.Setup(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(DbTransaction.Object);
@@ -171,7 +176,8 @@ public class ExpectedTransactionServiceDebtGuardTests
                 new BusinessCalendar(new FixedTimeProvider(ClockInstant)),
                 new ExpectedTransactionCreateRequestValidator(), new ExpectedTransactionUpdateRequestValidator(),
                 new ConfirmTransactionRequestValidator(), new CancelTransactionRequestValidator(),
-                new AdjustTransactionRequestValidator(), new RecordPaymentRequestValidator());
+                new AdjustTransactionRequestValidator(), new RecordPaymentRequestValidator(),
+                new TransactionWriteGuard(UnitOfWork.Object, TimeProvider.System));
         }
 
         public void ShouldHaveWrittenNothing()
