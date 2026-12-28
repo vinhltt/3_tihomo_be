@@ -962,6 +962,173 @@ public sealed class TransactionWriteGuardPostgresTests
         row.Description.Should().Be("Edited linked row");
     }
 
+    // ------------------------------------------------------------------ deleted accounts
+
+    /// <summary>
+    ///     (EN) A transaction of a deleted account is still editable while it stays on that account: an edit of its text
+    ///     and amount, and a move to a later day, answer 200 and are stored.<br />
+    ///     (VI) Giao dịch của account đã xóa vẫn sửa được khi không chuyển account: sửa mô tả và số tiền, và đổi sang ngày
+    ///     muộn hơn, trả 200 và được lưu.
+    /// </summary>
+    [Fact]
+    public async Task Put_Should_Save_A_Transaction_Of_A_Deleted_Account_When_It_Stays_On_That_Account()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var api = await fixture.LoginAsync("guard-deleted-edit");
+        var accountId = await api.CreateAccountAsync("Deleted account");
+        var id = await CreateTransactionAsync(api, accountId, OnInitDate, no: 2.5);
+        await SetInitDateAsync(fixture, accountId, InitDate);
+        await DeleteAccountAsync(fixture, api, accountId);
+
+        // Act
+        var edit = await PutAsync(api, id,
+            TransactionForm(accountId, OnInitDate, id: id, spent: 25m, description: "Edited after delete"));
+
+        // Assert
+        edit.Status.Should().Be(HttpStatusCode.OK, edit.Raw);
+        (await ReadTransactionAsync(fixture, id)).Should()
+            .Be(new StoredTransaction(accountId, api.UserId, 2.5, "Edited after delete"));
+        (await ReadAmountAndDateAsync(fixture, id)).Should().Be((25m, OnInitDate));
+
+        // Act
+        var laterDay = await PutAsync(api, id,
+            TransactionForm(accountId, AfterInitDate, id: id, spent: 25m, description: "Later day"));
+
+        // Assert
+        laterDay.Status.Should().Be(HttpStatusCode.OK, laterDay.Raw);
+        (await ReadAmountAndDateAsync(fixture, id)).Should().Be((25m, AfterInitDate));
+    }
+
+    /// <summary>
+    ///     (EN) Moving a transaction of a deleted account to a day before that account's `InitDate` answers 409
+    ///     `transaction_before_init_date` and changes nothing.<br />
+    ///     (VI) Đổi ngày giao dịch của account đã xóa về trước `InitDate` của account đó trả 409
+    ///     `transaction_before_init_date` và không đổi gì.
+    /// </summary>
+    [Fact]
+    public async Task Put_Should_Reject_A_Date_Before_The_InitDate_Of_A_Deleted_Account()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var api = await fixture.LoginAsync("guard-deleted-init");
+        var accountId = await api.CreateAccountAsync("Deleted InitDate account");
+        var id = await CreateTransactionAsync(api, accountId, OnInitDate);
+        await SetInitDateAsync(fixture, accountId, InitDate);
+        await DeleteAccountAsync(fixture, api, accountId);
+        var before = await SnapshotAsync(fixture);
+
+        // Act
+        var reply = await PutAsync(api, id, TransactionForm(accountId, LastInstantBeforeInitDate, id: id));
+
+        // Assert
+        AssertBeforeInitDate(reply, "deleted account");
+        (await SnapshotAsync(fixture)).Should().Be(before);
+    }
+
+    /// <summary>
+    ///     (EN) A move to a deleted account, from a live account or from another deleted one, is refused on AccountId and
+    ///     changes nothing.<br />
+    ///     (VI) Chuyển sang account đã xóa, từ account còn dùng hoặc từ account đã xóa khác, bị từ chối trên AccountId và
+    ///     không đổi gì.
+    /// </summary>
+    [Fact]
+    public async Task Put_Should_Refuse_A_Move_To_A_Deleted_Account()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var api = await fixture.LoginAsync("guard-deleted-target");
+        var liveId = await api.CreateAccountAsync("Live account");
+        var sourceId = await api.CreateAccountAsync("Deleted source");
+        var targetId = await api.CreateAccountAsync("Deleted target");
+        var onLive = await CreateTransactionAsync(api, liveId, OnInitDate);
+        var onDeleted = await CreateTransactionAsync(api, sourceId, OnInitDate);
+        await DeleteAccountAsync(fixture, api, sourceId);
+        await DeleteAccountAsync(fixture, api, targetId);
+        var before = await SnapshotAsync(fixture);
+
+        // Act
+        var fromLive = await PutAsync(api, onLive, TransactionForm(targetId, OnInitDate, id: onLive));
+        var fromDeleted = await PutAsync(api, onDeleted, TransactionForm(targetId, OnInitDate, id: onDeleted));
+
+        // Assert
+        AssertAccountRefused(fromLive, "from a live account");
+        AssertAccountRefused(fromDeleted, "from a deleted account");
+        (await SnapshotAsync(fixture)).Should().Be(before);
+    }
+
+    /// <summary>
+    ///     (EN) A transaction of a deleted account can be moved to a live account of the same owner.<br />
+    ///     (VI) Giao dịch của account đã xóa chuyển được sang account còn dùng của cùng owner.
+    /// </summary>
+    [Fact]
+    public async Task Put_Should_Move_A_Transaction_From_A_Deleted_Account_To_A_Live_One()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var api = await fixture.LoginAsync("guard-deleted-source");
+        var sourceId = await api.CreateAccountAsync("Deleted source");
+        var targetId = await api.CreateAccountAsync("Live target");
+        var id = await CreateTransactionAsync(api, sourceId, OnInitDate);
+        await DeleteAccountAsync(fixture, api, sourceId);
+
+        // Act
+        var reply = await PutAsync(api, id, TransactionForm(targetId, OnInitDate, id: id));
+
+        // Assert
+        reply.Status.Should().Be(HttpStatusCode.OK, reply.Raw);
+        (await ReadTransactionAsync(fixture, id)).AccountId.Should().Be(targetId);
+    }
+
+    /// <summary>
+    ///     (EN) Another user's account stays refused for a transaction of a deleted account: as a move target, live or
+    ///     deleted, and as the stored account of the owner's transaction (set with SQL), live or deleted.<br />
+    ///     (VI) Account của người khác vẫn bị từ chối với giao dịch của account đã xóa: khi là account đích, còn dùng hoặc
+    ///     đã xóa, và khi là account đang lưu trên giao dịch của owner (gán bằng SQL), còn dùng hoặc đã xóa.
+    /// </summary>
+    [Fact]
+    public async Task Put_Should_Refuse_Another_Users_Account_Even_When_It_Is_Deleted()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var owner = await fixture.LoginAsync("guard-deleted-owner-a");
+        using var other = await fixture.LoginAsync("guard-deleted-owner-b");
+        var accountId = await owner.CreateAccountAsync("Own deleted account");
+        var foreignLiveId = await other.CreateAccountAsync("Foreign live account");
+        var foreignDeletedId = await other.CreateAccountAsync("Foreign deleted account");
+        await SetInitDateAsync(fixture, foreignDeletedId, InitDate);
+        var id = await CreateTransactionAsync(owner, accountId, OnInitDate);
+        await DeleteAccountAsync(fixture, owner, accountId);
+        await DeleteAccountAsync(fixture, other, foreignDeletedId);
+        var before = await SnapshotAsync(fixture);
+
+        foreach (var (name, foreignId) in new[] { ("live", foreignLiveId), ("deleted", foreignDeletedId) })
+        {
+            // Act
+            var move = await PutAsync(owner, id, TransactionForm(foreignId, OnInitDate, id: id));
+
+            // Assert
+            AssertAccountRefused(move, $"move to a foreign {name} account");
+            (await SnapshotAsync(fixture)).Should().Be(before, name);
+        }
+
+        foreach (var (name, foreignId) in new[] { ("live", foreignLiveId), ("deleted", foreignDeletedId) })
+        {
+            await fixture.ExecuteSqlAsync("UPDATE transactions SET account_id = @account WHERE id = @id",
+                new NpgsqlParameter("account", foreignId), new NpgsqlParameter("id", id));
+            var seeded = await SnapshotAsync(fixture);
+
+            // Act
+            var kept = await PutAsync(owner, id,
+                TransactionForm(foreignId, LastInstantBeforeInitDate, id: id, description: "Kept foreign account"));
+
+            // Assert
+            AssertAccountRefused(kept, $"keep a foreign {name} account");
+            kept.Raw.Should().NotContain("2026-05-10", "the InitDate of a foreign account is never shown");
+            (await SnapshotAsync(fixture)).Should().Be(seeded, name);
+        }
+    }
+
     // ------------------------------------------------------------------ requests
 
     private static Dictionary<string, string> TransactionForm(Guid accountId, DateTime date, double? no = null,
@@ -1048,7 +1215,31 @@ public sealed class TransactionWriteGuardPostgresTests
         reply.Json.GetProperty("message").GetString().Should().Contain("2026-05-10", because);
     }
 
+    private static void AssertAccountRefused(Reply reply, string because)
+    {
+        reply.Status.Should().Be(HttpStatusCode.BadRequest, $"{because}: {reply.Raw}");
+        reply.Json.GetProperty("errors").EnumerateObject().Select(property => property.Name).Should()
+            .ContainSingle(because).Which.Should().Be("AccountId", because);
+    }
+
     // ------------------------------------------------------------------ database
+
+    private static async Task DeleteAccountAsync(Thm3PostgresFixture fixture, BackendFinanceClient api, Guid accountId)
+    {
+        var reply = await ReplyAsync(api.DeleteAsync($"/api/Account/{accountId}"));
+        reply.Status.Should().Be(HttpStatusCode.OK, reply.Raw);
+        var deletedMark = await fixture.ReadAsync(database => database.Accounts.IgnoreQueryFilters()
+            .Where(account => account.Id == accountId).Select(account => account.IsDeleted).SingleAsync());
+        deletedMark.Should().NotBeNull("the account is soft deleted and its transactions stay");
+    }
+
+    private static Task<(decimal Spent, DateTime Date)> ReadAmountAndDateAsync(Thm3PostgresFixture fixture, Guid id) =>
+        fixture.ReadAsync(async database =>
+        {
+            var row = await database.Transactions.AsNoTracking().IgnoreQueryFilters()
+                .SingleAsync(transaction => transaction.Id == id);
+            return (row.SpentAmount, row.TransactionDate);
+        });
 
     private sealed record StoredTransaction(Guid AccountId, Guid UserId, double? No, string? Description);
 

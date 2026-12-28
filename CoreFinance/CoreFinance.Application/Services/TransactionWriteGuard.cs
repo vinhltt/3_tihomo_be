@@ -40,18 +40,28 @@ public class TransactionWriteGuard(IUnitOfWork unitOfWork)
 
     /// <summary>
     ///     (EN) Reads an account named by a request within owner scope. A missing and a foreign account give the same
-    ///     validation error on AccountId. An empty id returns null and is left to input validation.<br />
+    ///     validation error on AccountId, and so does a soft-deleted one unless includeDeleted is set. An empty id returns
+    ///     null and is left to input validation.<br />
     ///     (VI) Đọc account mà request nêu, trong phạm vi owner. Account không tồn tại và của người khác cho cùng một lỗi
-    ///     dữ liệu trên AccountId. Id rỗng trả null và để phần kiểm dữ liệu vào xử lý.
+    ///     dữ liệu trên AccountId, account đã xóa mềm cũng vậy trừ khi bật includeDeleted. Id rỗng trả null và để phần
+    ///     kiểm dữ liệu vào xử lý.
     /// </summary>
+    /// <param name="accountId">(EN) The account named by the request.<br />(VI) Account mà request nêu.</param>
+    /// <param name="includeDeleted">
+    ///     (EN) Also reads a soft-deleted account of the owner.<br />(VI) Đọc cả account đã xóa mềm của owner.
+    /// </param>
+    /// <param name="cancellationToken">(EN) Cancels the read.<br />(VI) Hủy thao tác đọc.</param>
     /// <exception cref="ValidationException">
     ///     (EN) The account is missing or outside owner scope.<br />(VI) Account không tồn tại hoặc ngoài phạm vi owner.
     /// </exception>
-    public async Task<Account?> RequireOwnedAccountAsync(Guid accountId,
+    public async Task<Account?> RequireOwnedAccountAsync(Guid accountId, bool includeDeleted = false,
         CancellationToken cancellationToken = default)
     {
         if (accountId == Guid.Empty) return null;
-        return await unitOfWork.Repository<Account, Guid>().GetNoTrackingEntities()
+        var accounts = unitOfWork.Repository<Account, Guid>().GetNoTrackingEntities();
+        // Drops the soft-delete filter only: the owner condition is a Where of the repository.
+        if (includeDeleted) accounts = accounts.IgnoreQueryFilters();
+        return await accounts
                    .SingleOrDefaultAsync(account => account.Id == accountId, cancellationToken)
                ?? throw new ValidationException([
                    new ValidationFailure(nameof(TransactionCreateRequest.AccountId), CoreFinanceMessages.AccountNotFound)

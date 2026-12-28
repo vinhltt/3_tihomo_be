@@ -133,11 +133,14 @@ public class TransactionService(
     ///     the debt lock, then InitDate when the account or the business day changes. Both accounts are locked. A request
     ///     without No keeps the stored one. A transaction that holds a debt link rejects a different amount, account or
     ///     date and any deleted marker; its other fields stay editable. Every transaction keeps its stored owner; an owner
-    ///     in the request is ignored.<br />
+    ///     in the request is ignored. A transaction may stay on its account after that account is soft deleted, and that
+    ///     account's InitDate still applies; a move needs an account that is not deleted.<br />
     ///     (VI) Thứ tự kiểm: giao dịch và account đích thuộc owner, request hợp lệ, khóa nợ, rồi InitDate khi đổi account
     ///     hoặc ngày nghiệp vụ. Cả hai account được khóa. Request không gửi No thì giữ No đang lưu. Giao dịch đang giữ liên
     ///     kết nợ từ chối số tiền, tài khoản hoặc ngày khác giá trị đang lưu và mọi dấu xóa; các trường còn lại vẫn sửa
-    ///     được. Mọi giao dịch đều giữ owner đang lưu; owner trong request bị bỏ qua.
+    ///     được. Mọi giao dịch đều giữ owner đang lưu; owner trong request bị bỏ qua. Giao dịch được giữ nguyên account
+    ///     sau khi account đó bị xóa mềm, và InitDate của account đó vẫn áp dụng; chuyển account thì account đích phải chưa
+    ///     bị xóa.
     /// </remarks>
     /// <exception cref="EntityNotFoundException">
     ///     (EN) The transaction is missing or outside owner scope.<br />
@@ -163,7 +166,9 @@ public class TransactionService(
             }
 
             await writeGuard.LockAccountsAsync([entity.AccountId, request.AccountId]);
-            var account = await writeGuard.RequireOwnedAccountAsync(request.AccountId);
+            // The kept account may be soft deleted: its transaction stays editable and its InitDate still applies.
+            var account = await writeGuard.RequireOwnedAccountAsync(request.AccountId,
+                includeDeleted: request.AccountId == entity.AccountId);
             ValidateUpdate(request);
 
             // Exact comparison on purpose: any difference from the stored value, however small, is a change.
