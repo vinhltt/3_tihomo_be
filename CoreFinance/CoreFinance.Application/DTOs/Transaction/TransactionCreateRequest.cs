@@ -65,12 +65,6 @@ public class TransactionCreateRequest : BaseCreateRequest, IUserRequest
     public decimal? BalanceBank { get; set; }
 
     /// <summary>
-    ///     The balance of the account before the transaction for comparison (optional). (EN)<br />
-    ///     Số dư tài khoản trước giao dịch để so sánh (tùy chọn). (VI)
-    /// </summary>
-    public decimal? BalanceCompare { get; set; }
-
-    /// <summary>
     ///     The available credit limit after the transaction for credit card accounts (optional). (EN)<br />
     ///     Hạn mức tín dụng khả dụng sau giao dịch cho tài khoản thẻ tín dụng (tùy chọn). (VI)
     /// </summary>

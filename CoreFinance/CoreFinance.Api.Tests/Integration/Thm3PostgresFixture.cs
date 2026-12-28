@@ -116,8 +116,9 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
     public DateTime Today { get; }
     public WebApplicationFactory<Program> Factory { get; }
 
+    // A migration test names its starting schema here: a later migration may refuse its Down, so it cannot go back.
     public static async Task<Thm3PostgresFixture> CreateAsync(DateTimeOffset? businessNow = null,
-        TimeProvider? timeProvider = null, ILoggerProvider? logs = null)
+        TimeProvider? timeProvider = null, ILoggerProvider? logs = null, string? targetMigration = null)
     {
         // Match the actual application's timestamp-without-time-zone compatibility setting.
         AppContext.SetSwitch("Npgsql.EnableLegacyTimestampBehavior", true);
@@ -133,7 +134,7 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
             }
 
             // The schema comes from the CoreFinance.Migrations set, the same migrations the deploy bundle applies.
-            await fixture.MigrateAsync();
+            await fixture.MigrateAsync(targetMigration is null ? null : fixture.MigrationId(targetMigration));
 
             // Starting the real host also requires the runner's actual RabbitMQ, without sending any HTTP request.
             _ = fixture.Factory.Services;
@@ -232,6 +233,23 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
         var worker = CreateFactory(false, true, null);
         _ = worker.Services;
         return Task.FromResult(worker);
+    }
+
+    /// <summary>
+    ///     (EN) The id of the one migration that ends with <paramref name="nameSuffix" />. The timestamp of an id is set
+    ///     when the migration is generated, so a test names a migration by the rest.<br />
+    ///     (VI) Id của migration duy nhất kết thúc bằng <paramref name="nameSuffix" />. Timestamp trong id được đặt lúc sinh
+    ///     migration, nên test gọi migration bằng phần còn lại.
+    /// </summary>
+    /// <param name="nameSuffix">
+    ///     (EN) The end of the migration id, for example <c>_AddAccountInitDate</c>.<br />
+    ///     (VI) Phần cuối của id migration, ví dụ <c>_AddAccountInitDate</c>.
+    /// </param>
+    public string MigrationId(string nameSuffix)
+    {
+        using var context = new CoreFinanceDbContext(
+            DesignTimeDbContextFactory.CreateOptions(ConnectionString), _configuration);
+        return context.Database.GetMigrations().Single(id => id.EndsWith(nameSuffix, StringComparison.Ordinal));
     }
 
     /// <summary>

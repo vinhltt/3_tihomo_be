@@ -1,7 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Text.Json;
-using CoreFinance.Migrations;
 using Npgsql;
 using NpgsqlTypes;
 
@@ -9,11 +8,11 @@ namespace CoreFinance.Api.Tests.Integration;
 
 /// <summary>
 ///     (EN) Real HTTP + PostgreSQL proof of the balance write contract (the client never writes `Balance`,
-///     `BalanceManual` and `BalanceBank` are optional and kept when omitted) and of the AddTransactionBalanceColumns
-///     migration, upgrade and downgrade.<br />
+///     `BalanceManual` and `BalanceBank` are optional and kept when omitted, `BalanceCompare` is ignored and not
+///     returned) and of the AddTransactionBalanceColumns migration, upgrade and downgrade.<br />
 ///     (VI) Bằng chứng HTTP + PostgreSQL thật cho hợp đồng ghi số dư (client không bao giờ ghi được `Balance`,
-///     `BalanceManual` và `BalanceBank` tùy chọn và được giữ khi không gửi) và cho migration
-///     AddTransactionBalanceColumns, cả nâng cấp lẫn hạ cấp.
+///     `BalanceManual` và `BalanceBank` tùy chọn và được giữ khi không gửi, `BalanceCompare` bị bỏ qua và không được trả
+///     về) và cho migration AddTransactionBalanceColumns, cả nâng cấp lẫn hạ cấp.
 /// </summary>
 [Trait("Category", "Characterization")]
 public sealed class BalanceContractPostgresTests
@@ -21,6 +20,7 @@ public sealed class BalanceContractPostgresTests
     private const string TransactionRoute = "/api/Transaction";
     private const string ProblemMediaType = "application/problem+json";
     private const string MigrationSuffix = "_AddTransactionBalanceColumns";
+    private const string PreviousMigrationSuffix = "_AddAccountInitDate";
     private const string SoftDeletedMarker = "20261229000000";
 
     private static readonly string[] BalanceFields = ["balance", "balanceManual", "balanceBank"];
@@ -307,6 +307,69 @@ public sealed class BalanceContractPostgresTests
     }
 
     /// <summary>
+    ///     (EN) A create that sends `BalanceCompare` succeeds, even with a value the column could not hold or that is not a
+    ///     number, leaves the column empty and returns no `balanceCompare`.<br />
+    ///     (VI) Tạo giao dịch có gửi `BalanceCompare` vẫn thành công, kể cả giá trị cột không chứa nổi hoặc không phải số,
+    ///     cột vẫn trống và phản hồi không có `balanceCompare`.
+    /// </summary>
+    [Theory]
+    [InlineData("955000")]
+    [InlineData("100000000000000000000")]
+    [InlineData("not-a-number")]
+    public async Task Create_Should_Ignore_BalanceCompare_And_Leave_Its_Column_Empty(string balanceCompare)
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var api = await fixture.LoginAsync("balance-compare-create");
+        var form = TransactionForm(await api.CreateAccountAsync("Ignored compare account"), fixture.Today);
+        form["BalanceCompare"] = balanceCompare;
+
+        // Act
+        var created = await ReadJsonAsync(api.PostFormAsync(TransactionRoute, form));
+
+        // Assert
+        var id = created.GetProperty("id").GetGuid();
+        (await ReadBalanceCompareAsync(fixture, id)).Should().BeNull();
+        created.TryGetProperty("balanceCompare", out _).Should().BeFalse();
+    }
+
+    /// <summary>
+    ///     (EN) An update keeps the stored `BalanceCompare` whether the form sends another value or nothing, and the update
+    ///     response, the read by id and the paged list do not return it.<br />
+    ///     (VI) Sửa giao dịch giữ `BalanceCompare` đang lưu dù form gửi giá trị khác hay không gửi, và phản hồi sửa, đọc
+    ///     theo id, danh sách phân trang đều không trả giá trị này.
+    /// </summary>
+    [Theory]
+    [InlineData("123456")]
+    [InlineData("0")]
+    [InlineData(null)]
+    public async Task Update_Should_Keep_The_Stored_BalanceCompare_And_Never_Return_It(string? balanceCompare)
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var api = await fixture.LoginAsync("balance-compare-update");
+        var form = TransactionForm(await api.CreateAccountAsync("Kept compare account"), fixture.Today);
+        var id = await CreateAsync(api, form);
+        // The column outlives the field, so a value stored by an earlier release is seeded straight into the row.
+        await fixture.ExecuteSqlAsync("UPDATE transactions SET balance_compare = 777.25 WHERE id = @id",
+            new NpgsqlParameter("id", id));
+        var update = UpdateForm(form, id, "Edited description");
+        if (balanceCompare is not null) update["BalanceCompare"] = balanceCompare;
+
+        // Act
+        var updated = await ReadJsonAsync(api.PutFormAsync($"{TransactionRoute}/{id}", update));
+
+        // Assert
+        (await ReadBalancesAsync(fixture, id)).Description.Should().Be("Edited description");
+        (await ReadBalanceCompareAsync(fixture, id)).Should().Be(777.25m);
+        var byId = await ReadJsonAsync(api.GetAsync($"{TransactionRoute}/{id}"));
+        var row = await ReadRowFromPageAsync(api, id);
+        foreach (var (source, payload) in new[] { ("update", updated), ("read by id", byId), ("paged list", row) })
+            payload.EnumerateObject().Select(property => property.Name).Should()
+                .NotContain("balanceCompare", source);
+    }
+
+    /// <summary>
     ///     (EN) Up keeps the count, the sum and every stored balance, soft-deleted rows included, leaves the accounts alone,
     ///     adds the two balances empty, makes `balance` nullable, and creates the state table with one row per account at
     ///     most that follows the account delete.<br />
@@ -317,8 +380,8 @@ public sealed class BalanceContractPostgresTests
     public async Task Upgrade_Should_Keep_The_Stored_Balances_And_Add_The_Empty_Balance_Schema()
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var target = await DowngradeToPreviousAsync(fixture);
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: PreviousMigrationSuffix);
+        var target = fixture.MigrationId(MigrationSuffix);
         var owner = Guid.NewGuid();
         var account = await InsertAccountAsync(fixture, owner);
         await InsertTransactionAsync(fixture, RowId(1), owner, account, 955000.55m);
@@ -356,7 +419,7 @@ public sealed class BalanceContractPostgresTests
     public async Task Downgrade_Should_Restore_The_Required_Balance_When_No_Balance_Is_Empty()
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: MigrationSuffix);
         var owner = Guid.NewGuid();
         var account = await InsertAccountAsync(fixture, owner);
         await InsertTransactionAsync(fixture, RowId(1), owner, account, 955000.55m);
@@ -365,7 +428,8 @@ public sealed class BalanceContractPostgresTests
         var balancesBefore = await ScalarAsync(fixture, StoredBalancesSql);
 
         // Act
-        var target = await DowngradeToPreviousAsync(fixture);
+        var target = fixture.MigrationId(MigrationSuffix);
+        await fixture.MigrateAsync(fixture.MigrationId(PreviousMigrationSuffix));
 
         // Assert
         (await fixture.ReadAsync(database => database.Database.GetAppliedMigrationsAsync())).Should().NotContain(target);
@@ -386,7 +450,7 @@ public sealed class BalanceContractPostgresTests
     public async Task Downgrade_Should_Be_Refused_And_Change_Nothing_When_A_Balance_Is_Empty(string? isDeleted)
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: MigrationSuffix);
         var owner = Guid.NewGuid();
         var account = await InsertAccountAsync(fixture, owner);
         await InsertTransactionAsync(fixture, RowId(1), owner, account, 955000.55m);
@@ -397,7 +461,7 @@ public sealed class BalanceContractPostgresTests
         var appliedBefore = (await fixture.ReadAsync(database => database.Database.GetAppliedMigrationsAsync())).ToList();
 
         // Act
-        Func<Task> downgrade = () => DowngradeToPreviousAsync(fixture);
+        Func<Task> downgrade = () => fixture.MigrateAsync(fixture.MigrationId(PreviousMigrationSuffix));
 
         // Assert
         (await downgrade.Should().ThrowAsync<PostgresException>()).Which.SqlState
@@ -469,6 +533,12 @@ public sealed class BalanceContractPostgresTests
             .Should().Equal(field);
     }
 
+    private static Task<decimal?> ReadBalanceCompareAsync(Thm3PostgresFixture fixture, Guid id) =>
+        fixture.ReadAsync(database => database.Transactions.IgnoreQueryFilters()
+            .Where(transaction => transaction.Id == id)
+            .Select(transaction => transaction.BalanceCompare)
+            .SingleAsync());
+
     private static async Task<StoredBalances> ReadBalancesAsync(Thm3PostgresFixture fixture, Guid id)
     {
         await using var connection = await fixture.OpenConnectionAsync();
@@ -480,17 +550,6 @@ public sealed class BalanceContractPostgresTests
         return new StoredBalances(Amount(0), Amount(1), Amount(2), reader.IsDBNull(3) ? null : reader.GetString(3));
 
         decimal? Amount(int ordinal) => reader.IsDBNull(ordinal) ? null : reader.GetDecimal(ordinal);
-    }
-
-    // The migration's timestamp is set when it is generated, so it is found by its name.
-    private static async Task<string> DowngradeToPreviousAsync(Thm3PostgresFixture fixture)
-    {
-        await using var context = new CoreFinanceDbContext(
-            DesignTimeDbContextFactory.CreateOptions(fixture.ConnectionString), null!);
-        var migrations = context.Database.GetMigrations().ToList();
-        var target = migrations.Single(id => id.EndsWith(MigrationSuffix, StringComparison.Ordinal));
-        await fixture.MigrateAsync(migrations[migrations.IndexOf(target) - 1]);
-        return target;
     }
 
     private static async Task<Guid> InsertAccountAsync(Thm3PostgresFixture fixture, Guid owner)

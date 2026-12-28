@@ -1,16 +1,15 @@
 using System.Globalization;
 using CoreFinance.Application.Utilities;
-using CoreFinance.Migrations;
 using Npgsql;
 using NpgsqlTypes;
 
 namespace CoreFinance.Api.Tests.Integration;
 
 /// <summary>
-///     (EN) Real PostgreSQL proof of the AddAccountInitDate upgrade: each case takes its own database back to the previous
+///     (EN) Real PostgreSQL proof of the AddAccountInitDate upgrade: each case builds its own database up to the previous
 ///     migration, seeds legacy rows with raw SQL, then applies the migration. Covers the backfill of `No` and
 ///     `InitDate`, unchanged rows and money, the abort on lost ownership, and the Down.<br />
-///     (VI) Bằng chứng PostgreSQL thật cho bước nâng cấp AddAccountInitDate: mỗi case đưa database riêng về migration liền
+///     (VI) Bằng chứng PostgreSQL thật cho bước nâng cấp AddAccountInitDate: mỗi case dựng database riêng tới migration liền
 ///     trước, seed dữ liệu cũ bằng SQL thô rồi áp migration. Phủ việc điền `No` và `InitDate`, số dòng và số tiền không
 ///     đổi, dừng khi dữ liệu mất owner, và Down.
 /// </summary>
@@ -18,6 +17,7 @@ namespace CoreFinance.Api.Tests.Integration;
 public sealed class InitDateBackfillPostgresTests
 {
     private const string MigrationSuffix = "_AddAccountInitDate";
+    private const string PreviousMigrationSuffix = "_AddDebtLinkageToTransactionsAndExpectedTransactions";
     private const string SoftDeletedMarker = "20261123000000";
     private const string SeededDescription = "Seeded legacy row";
     private const int DefectiveRowCount = 7;
@@ -53,8 +53,8 @@ public sealed class InitDateBackfillPostgresTests
     public async Task Upgrade_Should_Number_Missing_No_After_The_Largest_No_Of_The_Account_Business_Day()
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var target = await DowngradeToPreviousAsync(fixture);
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: PreviousMigrationSuffix);
+        var target = fixture.MigrationId(MigrationSuffix);
         var owner = Guid.NewGuid();
         var account = await InsertAccountAsync(fixture, owner);
         var otherAccount = await InsertAccountAsync(fixture, owner);
@@ -101,8 +101,8 @@ public sealed class InitDateBackfillPostgresTests
     public async Task Upgrade_Should_Number_Soft_Deleted_Rows_And_Count_Their_No_In_The_Day_Maximum()
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var target = await DowngradeToPreviousAsync(fixture);
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: PreviousMigrationSuffix);
+        var target = fixture.MigrationId(MigrationSuffix);
         var owner = Guid.NewGuid();
         var account = await InsertAccountAsync(fixture, owner);
         await InsertTransactionAsync(fixture, RowId(1), owner, account, At("2026-03-10T01:00:00"), null, 8,
@@ -133,8 +133,8 @@ public sealed class InitDateBackfillPostgresTests
     public async Task Upgrade_Should_Set_InitDate_To_The_Earlier_Of_First_Live_Transaction_And_CreatedAt()
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var target = await DowngradeToPreviousAsync(fixture);
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: PreviousMigrationSuffix);
+        var target = fixture.MigrationId(MigrationSuffix);
         var owner = Guid.NewGuid();
         var transactionFirst = await InsertAccountAsync(fixture, owner, At("2026-02-01T00:00:00"));
         var createdFirst = await InsertAccountAsync(fixture, owner, At("2025-12-31T17:00:00"));
@@ -175,8 +175,8 @@ public sealed class InitDateBackfillPostgresTests
     public async Task Upgrade_Should_Use_The_Upgrade_Date_When_Account_Has_No_CreatedAt_And_No_Live_Transaction()
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var target = await DowngradeToPreviousAsync(fixture);
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: PreviousMigrationSuffix);
+        var target = fixture.MigrationId(MigrationSuffix);
         var owner = Guid.NewGuid();
         var empty = await InsertAccountAsync(fixture, owner);
         var onlyDeleted = await InsertAccountAsync(fixture, owner);
@@ -207,8 +207,8 @@ public sealed class InitDateBackfillPostgresTests
     public async Task Upgrade_Should_Keep_Row_Counts_Money_Sums_And_Every_Other_Column()
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var target = await DowngradeToPreviousAsync(fixture);
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: PreviousMigrationSuffix);
+        var target = fixture.MigrationId(MigrationSuffix);
         await SeedMixedLegacyDataAsync(fixture, Guid.NewGuid());
         var totalsBefore = await ScalarAsync(fixture, TotalsSql);
         var transactionsBefore = await ScalarAsync(fixture, TransactionSnapshotSql);
@@ -233,8 +233,8 @@ public sealed class InitDateBackfillPostgresTests
     public async Task Upgrade_Should_Add_A_Nullable_InitDate_So_The_Previous_Api_Can_Still_Insert_Accounts()
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var target = await DowngradeToPreviousAsync(fixture);
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: PreviousMigrationSuffix);
+        var target = fixture.MigrationId(MigrationSuffix);
 
         // Act
         await fixture.MigrateAsync(target);
@@ -253,15 +253,15 @@ public sealed class InitDateBackfillPostgresTests
     public async Task Downgrade_Should_Drop_InitDate_And_Keep_The_Backfilled_No()
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var target = await DowngradeToPreviousAsync(fixture);
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: PreviousMigrationSuffix);
+        var target = fixture.MigrationId(MigrationSuffix);
         var owner = Guid.NewGuid();
         var account = await InsertAccountAsync(fixture, owner);
         await InsertTransactionAsync(fixture, RowId(1), owner, account, At("2026-03-10T01:00:00"));
         await fixture.MigrateAsync(target);
 
         // Act
-        await DowngradeToPreviousAsync(fixture);
+        await fixture.MigrateAsync(fixture.MigrationId(PreviousMigrationSuffix));
 
         // Assert
         (await ScalarAsync(fixture, InitDateColumnSql)).Should().BeEmpty();
@@ -283,8 +283,8 @@ public sealed class InitDateBackfillPostgresTests
     public async Task Upgrade_Should_Abort_And_Change_Nothing_When_Ownership_Is_Broken(OwnershipDefect defect)
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var target = await DowngradeToPreviousAsync(fixture);
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: PreviousMigrationSuffix);
+        var target = fixture.MigrationId(MigrationSuffix);
         var owner = Guid.NewGuid();
         await SeedMixedLegacyDataAsync(fixture, owner);
         for (var index = 0; index < DefectiveRowCount; index++)
@@ -323,8 +323,8 @@ public sealed class InitDateBackfillPostgresTests
         OwnershipDefect defect)
     {
         // Arrange
-        await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var target = await DowngradeToPreviousAsync(fixture);
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: PreviousMigrationSuffix);
+        var target = fixture.MigrationId(MigrationSuffix);
         await InsertDefectiveTransactionAsync(fixture, RowId(1), Guid.NewGuid(), defect, SoftDeletedMarker);
         var transactionsBefore = await ScalarAsync(fixture, TransactionSnapshotSql);
 
@@ -336,16 +336,6 @@ public sealed class InitDateBackfillPostgresTests
         (await fixture.ReadAsync(database => database.Database.GetAppliedMigrationsAsync())).Should().Contain(target);
         (await ReadNumbersAsync(fixture)).Should().BeEquivalentTo(new Dictionary<Guid, double?> { [RowId(1)] = 1 });
         (await ScalarAsync(fixture, TransactionSnapshotSql)).Should().Be(transactionsBefore);
-    }
-
-    private static async Task<string> DowngradeToPreviousAsync(Thm3PostgresFixture fixture)
-    {
-        await using var context = new CoreFinanceDbContext(
-            DesignTimeDbContextFactory.CreateOptions(fixture.ConnectionString), null!);
-        var migrations = context.Database.GetMigrations().ToList();
-        var target = migrations.Single(id => id.EndsWith(MigrationSuffix, StringComparison.Ordinal));
-        await fixture.MigrateAsync(migrations[migrations.IndexOf(target) - 1]);
-        return target;
     }
 
     // Missing No, duplicate No, a soft-deleted row and an empty account.
