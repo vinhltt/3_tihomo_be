@@ -174,8 +174,10 @@ public partial class TransactionServiceTests
     }
 
     /// <summary>
-    ///     Verifies that CreateAsync rejects an invalid request before mapping or writing anything. (EN)<br />
-    ///     Xác minh rằng CreateAsync từ chối yêu cầu không hợp lệ trước khi ánh xạ hoặc ghi bất cứ thứ gì. (VI)
+    ///     Verifies that CreateAsync rejects an invalid request without writing anything and rolls back the transaction it
+    ///     opened for the account lock. (EN)<br />
+    ///     Xác minh rằng CreateAsync từ chối yêu cầu không hợp lệ mà không ghi gì và rollback giao dịch đã mở để khóa
+    ///     account. (VI)
     /// </summary>
     [Theory]
     [InlineData(true, false, 0, 0, nameof(TransactionCreateRequest.AccountId))]
@@ -197,6 +199,8 @@ public partial class TransactionServiceTests
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
+        var transactionMock = new Mock<IDbContextTransaction>();
+        unitOfWorkMock.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(transactionMock.Object);
         var loggerMock = new Mock<ILogger<TransactionService>>();
         var service = CreateService(_mapper, unitOfWorkMock.Object, loggerMock.Object);
 
@@ -206,7 +210,8 @@ public partial class TransactionServiceTests
         // Assert
         (await act.Should().ThrowAsync<ValidationException>())
             .Which.Errors.Should().Contain(error => error.PropertyName == invalidProperty);
-        unitOfWorkMock.Verify(u => u.BeginTransactionAsync(), Times.Never);
+        transactionMock.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+        transactionMock.Verify(t => t.RollbackAsync(It.IsAny<CancellationToken>()), Times.Once);
         repoMock.Verify(r => r.CreateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()), Times.Never);
         unitOfWorkMock.Verify(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()), Times.Never);
     }

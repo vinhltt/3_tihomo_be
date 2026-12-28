@@ -1,13 +1,17 @@
+using System.Linq.Expressions;
 using AutoMapper;
 using CoreFinance.Application.DTOs.Account;
 using CoreFinance.Application.Interfaces;
 using CoreFinance.Application.Services.Base;
+using CoreFinance.Application.Utilities;
 using Shared.EntityFramework.DTOs;
+using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
 using CoreFinance.Domain.UnitOfWorks;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging;
+using Shared.Contracts.Exceptions;
 using Shared.EntityFramework.BaseEfModels;
 using Shared.EntityFramework.EntityFrameworkUtilities;
 
@@ -22,12 +26,111 @@ public class AccountService(
     IUnitOfWork unitOfWork,
     ILogger<AccountService> logger,
     IValidator<AccountCreateRequest> createValidator,
-    IValidator<AccountUpdateRequest> updateValidator)
+    IValidator<AccountUpdateRequest> updateValidator,
+    TransactionWriteGuard writeGuard,
+    BusinessCalendar businessCalendar)
     : BaseService<Account, AccountCreateRequest, AccountUpdateRequest, AccountViewModel, Guid>(mapper, unitOfWork,
             logger, createValidator, updateValidator),
         IAccountService
 {
     private readonly IUnitOfWork _unitOfWork = unitOfWork;
+
+    private DateOnly Today => DateOnly.FromDateTime(businessCalendar.Today);
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     (EN) An omitted or 0001-01-01 InitDate becomes today (UTC+7).<br />
+    ///     (VI) InitDate bỏ trống hoặc 0001-01-01 được đặt là hôm nay (UTC+7).
+    /// </remarks>
+    /// <exception cref="ValidationException">
+    ///     (EN) The request is invalid, or InitDate is after today.<br />
+    ///     (VI) Request không hợp lệ, hoặc InitDate sau hôm nay.
+    /// </exception>
+    public override Task<AccountViewModel?> CreateAsync(AccountCreateRequest request)
+    {
+        ApplyInitDate(request);
+        return base.CreateAsync(request);
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     (EN) Replaces the account under the lock of the transaction writes: an optional field left null is cleared.
+    ///     InitDate may equal the stored day or be earlier; without a stored day, any day up to today (UTC+7).<br />
+    ///     (VI) Thay toàn bộ account dưới cùng khóa với đường ghi giao dịch: field tùy chọn để null thì bị xóa. InitDate
+    ///     được bằng hoặc sớm hơn ngày đang lưu; chưa lưu ngày thì nhận mọi ngày không muộn hơn hôm nay (UTC+7).
+    /// </remarks>
+    /// <exception cref="ValidationException">
+    ///     (EN) The request is invalid, or InitDate moves later.<br />
+    ///     (VI) Request không hợp lệ, hoặc InitDate bị dời muộn hơn.
+    /// </exception>
+    /// <exception cref="EntityNotFoundException">
+    ///     (EN) The account is missing or outside owner scope.<br />
+    ///     (VI) Account không tồn tại hoặc ngoài phạm vi owner.
+    /// </exception>
+    /// <exception cref="ResourceLockTimeoutException">
+    ///     (EN) The account is busy.<br />(VI) Account đang bận.
+    /// </exception>
+    public override async Task<AccountViewModel?> UpdateAsync(Guid id, AccountUpdateRequest request)
+    {
+        if (id != request.Id)
+            throw new KeyNotFoundException();
+        ValidateUpdate(request);
+
+        await using var trans = await _unitOfWork.BeginTransactionAsync();
+        try
+        {
+            // Lock before the read: a transaction write must not check InitDate while it moves.
+            await writeGuard.LockAccountsAsync([id]);
+            var entity = await RequireOwnedAsync(id);
+            EnsureInitDateNotAfter(request, account => account.InitDate, entity.InitDate ?? Today);
+
+            Mapper.Map(request, entity);
+            if (await _unitOfWork.Repository<Account, Guid>().UpdateAsync(entity) == 0)
+                throw new UpdateFailedException(CoreFinanceMessages.EntityUpdateFailed);
+
+            var result = Mapper.Map<AccountViewModel>(entity);
+            await trans.CommitAsync();
+            return result;
+        }
+        catch
+        {
+            await trans.RollbackAsync();
+            throw;
+        }
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     (EN) Deletes under the lock of the transaction writes and of PUT: a PUT of the same account cannot save it back
+    ///     as not deleted.<br />
+    ///     (VI) Xóa dưới cùng khóa với đường ghi giao dịch và PUT: PUT cùng account không thể lưu nó lại thành chưa xóa.
+    /// </remarks>
+    /// <exception cref="EntityNotFoundException">
+    ///     (EN) The account is missing or outside owner scope; nothing is deleted.<br />
+    ///     (VI) Account không tồn tại hoặc ngoài phạm vi owner; không xóa gì.
+    /// </exception>
+    /// <exception cref="ResourceLockTimeoutException">
+    ///     (EN) The account is busy; nothing is deleted.<br />(VI) Account đang bận; không xóa gì.
+    /// </exception>
+    public override async Task<int?> DeleteSoftAsync(Guid id)
+    {
+        await using var trans = await _unitOfWork.BeginTransactionAsync();
+        try
+        {
+            // Lock before the read: a PUT saves every column, the deletion mark it read included.
+            await writeGuard.LockAccountsAsync([id]);
+            // The repository delete finds the account by key alone, so the owner-scoped read comes first.
+            await RequireOwnedAsync(id);
+            var affected = await base.DeleteSoftAsync(id);
+            await trans.CommitAsync();
+            return affected;
+        }
+        catch
+        {
+            await trans.RollbackAsync();
+            throw;
+        }
+    }
 
     /// <summary>
     ///     (EN) Gets a paginated list of accounts based on a filter request.<br />
@@ -87,5 +190,27 @@ public class AccountService(
 
         // Return first matching account or null
         return await query.FirstOrDefaultAsync();
+    }
+
+    private async Task<Account> RequireOwnedAsync(Guid id) =>
+        await _unitOfWork.Repository<Account, Guid>().GetByIdAsync(id)
+        ?? throw new EntityNotFoundException(string.Format(CoreFinanceMessages.EntityNotFoundFormat, id));
+
+    private void ApplyInitDate(AccountCreateRequest request)
+    {
+        var today = Today;
+        if (request.InitDate.GetValueOrDefault() == default)
+            request.InitDate = today;
+        EnsureInitDateNotAfter(request, account => account.InitDate, today);
+    }
+
+    // Not a rule of the request validators: the limit comes from the clock or from the stored account. The default
+    // FluentValidation message names the latest accepted day.
+    private static void EnsureInitDateNotAfter<TRequest>(TRequest request,
+        Expression<Func<TRequest, DateOnly?>> initDate, DateOnly latest)
+    {
+        var validator = new InlineValidator<TRequest>();
+        validator.RuleFor(initDate).LessThanOrEqualTo(latest);
+        validator.ValidateAndThrow(request);
     }
 }

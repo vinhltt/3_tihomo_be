@@ -1,6 +1,8 @@
 using CoreFinance.Application.DTOs.Transaction;
+using CoreFinance.Application.Exceptions;
 using CoreFinance.Application.Services;
 using CoreFinance.Domain.BaseRepositories;
+using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
 using CoreFinance.Domain.Enums;
 using CoreFinance.Domain.UnitOfWorks;
@@ -8,6 +10,7 @@ using FluentAssertions;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
+using MockQueryable;
 using Moq;
 using Shared.Contracts.Exceptions;
 using System.Linq.Expressions;
@@ -147,13 +150,13 @@ public partial class TransactionServiceTests
     }
 
     /// <summary>
-    ///     Verifies that UpdateAsync throws a NullReferenceException when the entity to update is not found in the repository.
-    ///     (EN)<br />
-    ///     Xác minh rằng UpdateAsync ném ra NullReferenceException khi không tìm thấy thực thể cần cập nhật trong repository.
-    ///     (VI)
+    ///     Verifies that UpdateAsync throws an EntityNotFoundException when the entity to update is not found in the
+    ///     repository. (EN)<br />
+    ///     Xác minh rằng UpdateAsync ném ra EntityNotFoundException khi không tìm thấy thực thể cần cập nhật trong
+    ///     repository. (VI)
     /// </summary>
     [Fact]
-    public async Task UpdateAsync_EntityNotFound_ThrowsNullReferenceException()
+    public async Task UpdateAsync_EntityNotFound_ThrowsEntityNotFoundException()
     {
         // Arrange
         var transactionId = Guid.CreateVersion7();
@@ -170,7 +173,7 @@ public partial class TransactionServiceTests
         // Act
         Func<Task> act = async () => await service.UpdateAsync(transactionId, updateRequest);
         // Assert
-        await act.Should().ThrowAsync<NullReferenceException>();
+        await act.Should().ThrowAsync<EntityNotFoundException>();
         repoMock.Verify(r => r.GetByIdAsync(transactionId), Times.Once);
         repoMock.Verify(r => r.UpdateAsync(It.IsAny<Transaction>()), Times.Never);
     }
@@ -220,10 +223,10 @@ public partial class TransactionServiceTests
     }
 
     /// <summary>
-    ///     Verifies that UpdateAsync rejects an invalid request before opening a transaction, reading the entity or
-    ///     writing to the repository. (EN)<br />
-    ///     Xác minh rằng UpdateAsync từ chối yêu cầu không hợp lệ trước khi mở giao dịch, đọc thực thể hoặc ghi vào
-    ///     repository. (VI)
+    ///     Verifies that UpdateAsync rejects an invalid request on an existing transaction without writing to the
+    ///     repository and rolls back the transaction. (EN)<br />
+    ///     Xác minh rằng UpdateAsync từ chối yêu cầu không hợp lệ trên giao dịch đang có mà không ghi vào repository và
+    ///     rollback giao dịch. (VI)
     /// </summary>
     [Theory]
     [InlineData(true, false, 0, 0, nameof(TransactionUpdateRequest.AccountId))]
@@ -244,8 +247,11 @@ public partial class TransactionServiceTests
             CategoryType = (CategoryType)categoryType
         };
         var repoMock = new Mock<IBaseRepository<Transaction, Guid>>();
+        repoMock.Setup(r => r.GetByIdAsync(transactionId)).ReturnsAsync(new Transaction { Id = transactionId });
         var unitOfWorkMock = new Mock<IUnitOfWork>();
         unitOfWorkMock.Setup(u => u.Repository<Transaction, Guid>()).Returns(repoMock.Object);
+        var transactionMock = new Mock<IDbContextTransaction>();
+        unitOfWorkMock.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(transactionMock.Object);
         var loggerMock = new Mock<ILogger<TransactionService>>();
         var service = CreateService(_mapper, unitOfWorkMock.Object, loggerMock.Object);
 
@@ -255,8 +261,8 @@ public partial class TransactionServiceTests
         // Assert
         (await act.Should().ThrowAsync<ValidationException>())
             .Which.Errors.Should().Contain(error => error.PropertyName == invalidProperty);
-        unitOfWorkMock.Verify(u => u.BeginTransactionAsync(), Times.Never);
-        repoMock.Verify(r => r.GetByIdAsync(It.IsAny<Guid>()), Times.Never);
+        transactionMock.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+        transactionMock.Verify(t => t.RollbackAsync(It.IsAny<CancellationToken>()), Times.Once);
         repoMock.Verify(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()), Times.Never);
     }
 
@@ -386,5 +392,176 @@ public partial class TransactionServiceTests
         written.SpentAmount.Should().Be(75);
         result.Should().NotBeNull();
         result!.UserId.Should().Be(StoredOwnerId);
+    }
+
+    // ------------------------------------------------------------------ deleted accounts
+    // The soft-delete query filter does not run on mocked repositories, so these tests cannot show that a deleted
+    // account is read. TransactionWriteGuardPostgresTests proves that; here are the service decisions around it.
+
+    private static readonly DateTime KeptDay = new(2026, 3, 15, 2, 0, 0);
+
+    /// <summary>
+    ///     Verifies that UpdateAsync writes a change on a kept account marked deleted, without checking its InitDate
+    ///     while the business day is unchanged. (EN)<br />
+    ///     Xác minh rằng UpdateAsync ghi thay đổi trên account giữ nguyên đã bị đánh dấu xóa, và không kiểm InitDate của
+    ///     nó khi ngày nghiệp vụ không đổi. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldWriteWithoutCheckingInitDate_WhenTheKeptAccountIsDeletedAndTheDayIsUnchanged()
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var update = ArrangeUpdate(accountId, DeletedAccount(accountId, new DateOnly(2026, 3, 20)));
+        var request = RequestFor(update.Stored.Id, accountId, KeptDay, "Edited after the account was deleted");
+
+        // Act
+        await update.Service.UpdateAsync(update.Stored.Id, request);
+
+        // Assert
+        update.Transactions.Verify(r => r.UpdateAsync(
+            It.Is<Transaction>(t => t.AccountId == accountId && t.Description == "Edited after the account was deleted"),
+            It.IsAny<CancellationToken>()), Times.Once);
+        update.DatabaseTransaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync applies the InitDate of a kept account marked deleted when the business day changes,
+    ///     writes nothing and rolls back. (EN)<br />
+    ///     Xác minh rằng UpdateAsync áp InitDate của account giữ nguyên đã bị đánh dấu xóa khi đổi ngày nghiệp vụ, không
+    ///     ghi gì và rollback. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldThrowBeforeInitDateWithoutWriting_WhenTheKeptAccountIsDeletedAndTheNewDayIsEarlier()
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var update = ArrangeUpdate(accountId, DeletedAccount(accountId, new DateOnly(2026, 3, 10)));
+        var request = RequestFor(update.Stored.Id, accountId, new DateTime(2026, 3, 8, 2, 0, 0), "Too early");
+
+        // Act
+        Func<Task> act = async () => await update.Service.UpdateAsync(update.Stored.Id, request);
+
+        // Assert
+        await act.Should().ThrowAsync<TransactionBeforeInitDateException>();
+        AssertNothingWritten(update);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync still rejects, on AccountId, a kept account that owner scope does not return, and
+    ///     writes nothing. (EN)<br />
+    ///     Xác minh rằng UpdateAsync vẫn từ chối trên AccountId account giữ nguyên mà phạm vi owner không trả về, và không
+    ///     ghi gì. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldRejectWithoutWriting_WhenTheKeptAccountIsOutsideOwnerScope()
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var update = ArrangeUpdate(accountId);
+        var request = RequestFor(update.Stored.Id, accountId, KeptDay, "Foreign account");
+
+        // Act
+        Func<Task> act = async () => await update.Service.UpdateAsync(update.Stored.Id, request);
+
+        // Assert
+        (await act.Should().ThrowAsync<ValidationException>()).Which.Errors.Should().ContainSingle().Which.Should()
+            .Match<FluentValidation.Results.ValidationFailure>(error =>
+                error.PropertyName == nameof(TransactionUpdateRequest.AccountId)
+                && error.ErrorMessage == CoreFinanceMessages.AccountNotFound);
+        AssertNothingWritten(update);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync rejects a move from a deleted account to an account that cannot be read, and writes
+    ///     nothing. (EN)<br />
+    ///     Xác minh rằng UpdateAsync từ chối chuyển từ account đã xóa sang account không đọc được, và không ghi gì. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldRejectWithoutWriting_WhenTheNewAccountCannotBeRead()
+    {
+        // Arrange
+        var storedAccountId = Guid.CreateVersion7();
+        var update = ArrangeUpdate(storedAccountId, DeletedAccount(storedAccountId, new DateOnly(2026, 3, 1)));
+        var request = RequestFor(update.Stored.Id, Guid.CreateVersion7(), KeptDay, "Moved");
+
+        // Act
+        Func<Task> act = async () => await update.Service.UpdateAsync(update.Stored.Id, request);
+
+        // Assert
+        (await act.Should().ThrowAsync<ValidationException>())
+            .Which.Errors.Should().ContainSingle(error => error.PropertyName == nameof(TransactionUpdateRequest.AccountId));
+        AssertNothingWritten(update);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync moves a transaction to a readable account when its stored account cannot be read. (EN)
+    ///     <br />
+    ///     Xác minh rằng UpdateAsync chuyển giao dịch sang account đọc được khi account đang lưu không đọc được. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldMoveTheTransaction_WhenTheStoredAccountCannotBeReadAndTheNewOneCan()
+    {
+        // Arrange
+        var targetId = Guid.CreateVersion7();
+        var update = ArrangeUpdate(Guid.CreateVersion7(), new Account { Id = targetId });
+        var request = RequestFor(update.Stored.Id, targetId, KeptDay, "Moved to a live account");
+
+        // Act
+        await update.Service.UpdateAsync(update.Stored.Id, request);
+
+        // Assert
+        update.Transactions.Verify(
+            r => r.UpdateAsync(It.Is<Transaction>(t => t.AccountId == targetId), It.IsAny<CancellationToken>()),
+            Times.Once);
+        update.DatabaseTransaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    private sealed record UpdateArrangement(
+        TransactionService Service,
+        Transaction Stored,
+        Mock<IBaseRepository<Transaction, Guid>> Transactions,
+        Mock<IDbContextTransaction> DatabaseTransaction);
+
+    // A stored transaction on KeptDay; the given rows are the only accounts the update can read.
+    private UpdateArrangement ArrangeUpdate(Guid storedAccountId, params Account[] readableAccounts)
+    {
+        var stored = new Transaction
+        {
+            Id = Guid.CreateVersion7(), AccountId = storedAccountId, UserId = StoredOwnerId,
+            TransactionDate = KeptDay, Description = "Stored", SpentAmount = 10
+        };
+        var transactions = new Mock<IBaseRepository<Transaction, Guid>>();
+        transactions.Setup(r => r.GetByIdAsync(stored.Id)).ReturnsAsync(stored);
+        transactions.Setup(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>())).ReturnsAsync(1);
+        var databaseTransaction = new Mock<IDbContextTransaction>();
+        var unitOfWork = new Mock<IUnitOfWork>();
+        unitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(transactions.Object);
+        unitOfWork.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(databaseTransaction.Object);
+        var service = CreateService(_mapper, unitOfWork.Object, new Mock<ILogger<TransactionService>>().Object);
+
+        // Set after CreateService, so that these rows replace its "every locked account exists" stand-in.
+        var accounts = new Mock<IBaseRepository<Account, Guid>>();
+        accounts.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<Account, object>>[]>()))
+            .Returns(() => readableAccounts.ToList().BuildMock());
+        unitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(accounts.Object);
+
+        return new UpdateArrangement(service, stored, transactions, databaseTransaction);
+    }
+
+    private static Account DeletedAccount(Guid id, DateOnly initDate) =>
+        new() { Id = id, InitDate = initDate, IsDeleted = "20260301000000" };
+
+    private static TransactionUpdateRequest RequestFor(Guid id, Guid accountId, DateTime date, string description) =>
+        new()
+        {
+            Id = id, AccountId = accountId, TransactionDate = date, Description = description, SpentAmount = 10
+        };
+
+    private static void AssertNothingWritten(UpdateArrangement update)
+    {
+        update.Transactions.Verify(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()),
+            Times.Never);
+        update.DatabaseTransaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+        update.DatabaseTransaction.Verify(t => t.RollbackAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
 }

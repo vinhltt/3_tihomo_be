@@ -19,7 +19,9 @@ public class UpdateAccountRequestValidatorTests
         Id = Guid.NewGuid(),
         Name = "Test Account",
         Type = "Bank",
-        Currency = "VND"
+        Currency = "VND",
+        InitialBalance = 100m,
+        InitDate = new DateOnly(2026, 1, 1)
     };
 
     /// <summary>
@@ -296,4 +298,74 @@ public class UpdateAccountRequestValidatorTests
         result.ShouldHaveValidationErrorFor(x => x.Code)
             .WithErrorMessage(CoreFinanceMessages.AccountCodeSnakeCase);
     }
+
+    /// <summary>
+    /// A missing InitialBalance is the only error, so it cannot be stored as 0 (EN)<br />
+    /// Thiếu InitialBalance là lỗi duy nhất, để không bị lưu thành 0 (VI)
+    /// </summary>
+    [Fact]
+    public void Validator_Should_Reject_Missing_InitialBalance()
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.InitialBalance = null;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().ContainSingle()
+            .Which.PropertyName.Should().Be(nameof(AccountUpdateRequest.InitialBalance));
+    }
+
+    /// <summary>
+    /// Zero and negative InitialBalance are accepted (EN)<br />
+    /// InitialBalance bằng 0 và âm được chấp nhận (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ZeroAndNegativeBalances))]
+    public void Validator_Should_Accept_Zero_And_Negative_InitialBalance(decimal initialBalance)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.InitialBalance = initialBalance;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
+    /// <summary>
+    /// Balances that must stay valid (EN)<br />
+    /// Các số dư phải được chấp nhận (VI)
+    /// </summary>
+    public static TheoryData<decimal> ZeroAndNegativeBalances => new() { 0m, -100.5m };
+
+    /// <summary>
+    /// A missing InitDate and the default date 0001-01-01 are each the only error (EN)<br />
+    /// Thiếu InitDate và ngày mặc định 0001-01-01 đều là lỗi duy nhất (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(MissingAndDefaultDates))]
+    public void Validator_Should_Reject_Missing_Or_Default_InitDate(DateOnly? initDate)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.InitDate = initDate;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().NotBeEmpty()
+            .And.OnlyContain(error => error.PropertyName == nameof(AccountUpdateRequest.InitDate));
+    }
+
+    /// <summary>
+    /// The two ways a form leaves InitDate unset (EN)<br />
+    /// Hai cách form không đặt InitDate (VI)
+    /// </summary>
+    public static TheoryData<DateOnly?> MissingAndDefaultDates => new() { null, default(DateOnly) };
 }

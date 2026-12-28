@@ -158,9 +158,11 @@ public class FinanceBaselineContractParityTests
         var row = await BackendFinanceClient.ReadTransactionRowAsync(id);
         row.Should().NotBeNull("soft delete keeps the row");
         row!["is_deleted"].Should().NotBeNull();
-        (await api.DeleteAsync($"/api/Transaction/{id}")).StatusCode.Should().Be(HttpStatusCode.BadRequest,
-            "baseline: deleting an already-deleted or unknown id surfaces ArgumentNullException as 400");
-        (await api.GetAsync($"/api/Transaction/{id}")).StatusCode.Should().Be(HttpStatusCode.InternalServerError,
-            "baseline: a missing entity is service-null -> 500");
+        (await api.DeleteAsync($"/api/Transaction/{id}")).StatusCode.Should().Be(HttpStatusCode.NotFound,
+            "deleting an already-deleted or unknown id answers 404");
+        var read = await api.GetAsync($"/api/Transaction/{id}");
+        read.StatusCode.Should().Be(HttpStatusCode.NotFound, "reading a deleted transaction answers 404");
+        using var error = JsonDocument.Parse(await read.Content.ReadAsStringAsync());
+        error.RootElement.GetProperty("code").GetString().Should().Be("resource_not_found");
     }
 }

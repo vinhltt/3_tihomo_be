@@ -1,4 +1,6 @@
+using CoreFinance.Api.Constants;
 using CoreFinance.Api.Controllers.Base;
+using CoreFinance.Api.Infrastructures.Filters;
 using CoreFinance.Api.Middleware;
 using CoreFinance.Application.DTOs.Transaction;
 using CoreFinance.Application.Exceptions;
@@ -7,8 +9,10 @@ using Shared.EntityFramework.DTOs;
 using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
 using FluentValidation;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Shared.Contracts.Exceptions;
 using Shared.EntityFramework.BaseEfModels;
 
 namespace CoreFinance.Api.Controllers;
@@ -19,6 +23,8 @@ namespace CoreFinance.Api.Controllers;
 /// </summary>
 [ApiController]
 [Route("api/[controller]")]
+[Authorize(Policy = CoreFinanceAuthorizationPolicies.Owner)]
+[TransactionWriteExceptionFilter]
 public class TransactionController(
     ILogger<TransactionController> logger,
     ITransactionService transactionService)
@@ -33,6 +39,16 @@ public class TransactionController(
         var result = await transactionService.GetPagingAsync(request);
         return Ok(result);
     }
+
+    /// <inheritdoc />
+    /// <remarks>
+    ///     (EN) Answers 404 {code,message} for a missing or foreign transaction; the base action answers 500.<br />
+    ///     (VI) Trả 404 {code,message} cho giao dịch không tồn tại hoặc của người khác; action cơ sở trả 500.
+    /// </remarks>
+    [HttpGet("{id}")]
+    public override async Task<ActionResult> GetById(Guid id) =>
+        Ok(await transactionService.GetByIdAsync(id)
+           ?? throw new EntityNotFoundException(string.Format(CoreFinanceMessages.EntityNotFoundFormat, id)));
 
     /// <inheritdoc />
     /// <remarks>
@@ -65,7 +81,7 @@ public class TransactionController(
         {
             return ConcurrencyConflict();
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!TransactionWriteExceptionFilter.Handles(ex))
         {
             Logger.LogError(
                 "An error occurred while updating the entity with ID {Id} - ErrorType: {ErrorType} - StackTrace: {StackTrace}",

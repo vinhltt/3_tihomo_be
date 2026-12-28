@@ -120,9 +120,6 @@ public class TransactionServiceDebtLockTests
             case nameof(TransactionUpdateRequest.TransactionDate):
                 request.TransactionDate = request.TransactionDate.AddTicks(1);
                 break;
-            case nameof(TransactionUpdateRequest.UserId):
-                request.UserId = OtherOwnerId;
-                break;
             default:
                 throw new ArgumentOutOfRangeException(nameof(field));
         }
@@ -139,6 +136,7 @@ public class TransactionServiceDebtLockTests
         public Mock<IBaseRepository<Transaction, Guid>> Repository { get; } = new();
         public Mock<IUnitOfWork> UnitOfWork { get; } = new();
         public Mock<IDbContextTransaction> DbTransaction { get; } = new();
+        public Mock<IBaseRepository<Account, Guid>> AccountRepository { get; } = new();
         public List<Transaction> Updated { get; } = [];
         public TransactionService Service { get; }
 
@@ -166,7 +164,19 @@ public class TransactionServiceDebtLockTests
             Repository.Setup(r => r.DeleteSoftAsync(It.IsAny<Transaction>())).ReturnsAsync(1);
             Repository.Setup(r => r.DeleteHardAsync(It.IsAny<object[]>())).ReturnsAsync(1);
 
+            var accounts = new List<Account>
+            {
+                new() { Id = AccountId, UserId = OwnerId }, new() { Id = OtherAccountId, UserId = OwnerId }
+            };
+            AccountRepository.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<Account, object>>[]>()))
+                .Returns(() => accounts.BuildMock());
+            AccountRepository.Setup(r => r.GetByIdNoTrackingAsync(It.IsAny<Guid>(),
+                    It.IsAny<Expression<Func<Account, object>>[]>()))
+                .ReturnsAsync((Guid id, Expression<Func<Account, object>>[] _) =>
+                    accounts.SingleOrDefault(account => account.Id == id));
+
             UnitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(Repository.Object);
+            UnitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(AccountRepository.Object);
             UnitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>())).ReturnsAsync(1);
             UnitOfWork.Setup(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()))
                 .ReturnsAsync(DbTransaction.Object);
@@ -176,7 +186,7 @@ public class TransactionServiceDebtLockTests
 
             Service = new TransactionService(TestHelpers.CreateMapper(), UnitOfWork.Object,
                 new Mock<ILogger<TransactionService>>().Object, new CreateTransactionRequestValidator(),
-                new UpdateTransactionRequestValidator());
+                new UpdateTransactionRequestValidator(), new TransactionWriteGuard(UnitOfWork.Object));
         }
 
         public List<string> RepositoryWrites() => Repository.Invocations.Select(call => call.Method.Name)
@@ -198,16 +208,15 @@ public class TransactionServiceDebtLockTests
 
     /// <summary>
     ///     (EN) Changing exactly one locked field on a linked transaction by the smallest unit (0.01, one tick, another
-    ///     account or owner) is rejected, nothing is written and the tracked row keeps every stored value.<br />
-    ///     (VI) Đổi đúng một trường khóa của giao dịch đang gắn nợ theo đơn vị nhỏ nhất (0.01, một tick, tài khoản hoặc
-    ///     owner khác) bị từ chối, không ghi gì và row đang theo dõi giữ nguyên mọi giá trị đã lưu.
+    ///     account) is rejected, nothing is written and the tracked row keeps every stored value.<br />
+    ///     (VI) Đổi đúng một trường khóa của giao dịch đang gắn nợ theo đơn vị nhỏ nhất (0.01, một tick, tài khoản khác)
+    ///     bị từ chối, không ghi gì và row đang theo dõi giữ nguyên mọi giá trị đã lưu.
     /// </summary>
     [Theory]
     [InlineData(nameof(TransactionUpdateRequest.SpentAmount))]
     [InlineData(nameof(TransactionUpdateRequest.RevenueAmount))]
     [InlineData(nameof(TransactionUpdateRequest.AccountId))]
     [InlineData(nameof(TransactionUpdateRequest.TransactionDate))]
-    [InlineData(nameof(TransactionUpdateRequest.UserId))]
     public async Task UpdateAsync_ShouldThrowLockedException_WhenALockedFieldChangesOnALinkedTransaction(string field)
     {
         // Arrange
@@ -293,6 +302,32 @@ public class TransactionServiceDebtLockTests
         var harness = new Harness(stored);
         var request = EditDescription(stored);
         request.UserId = null;
+
+        // Act
+        var result = await harness.Service.UpdateAsync(TransactionId, request);
+
+        // Assert
+        var written = harness.Updated.Should().ContainSingle().Subject;
+        written.UserId.Should().Be(OwnerId);
+        written.Description.Should().Be("Edited description");
+        result!.UserId.Should().Be(OwnerId);
+    }
+
+    /// <summary>
+    ///     (EN) An update that names another owner is accepted on a linked and on an ordinary transaction, and the stored
+    ///     owner does not change.<br />
+    ///     (VI) Lệnh sửa nêu owner khác được chấp nhận với giao dịch gắn nợ lẫn giao dịch thường, và owner đã lưu không đổi.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_ShouldKeepStoredOwner_WhenTheRequestNamesAnotherOwner(bool linked)
+    {
+        // Arrange
+        var stored = linked ? Linked() : Ordinary();
+        var harness = new Harness(stored);
+        var request = EditDescription(stored);
+        request.UserId = OtherOwnerId;
 
         // Act
         var result = await harness.Service.UpdateAsync(TransactionId, request);
@@ -454,13 +489,13 @@ public class TransactionServiceDebtLockTests
     }
 
     /// <summary>
-    ///     (EN) Soft delete of an id the owner cannot see keeps the established result: an ArgumentNullException and no
-    ///     delete call, so another owner's row is never deleted.<br />
-    ///     (VI) Xóa mềm id mà owner không thấy giữ kết quả cũ: ArgumentNullException và không gọi xóa, nên row của owner
-    ///     khác không bao giờ bị xóa.
+    ///     (EN) Soft delete of an id the owner cannot see fails with the not-found exception and no delete call, so another
+    ///     owner's row is never deleted.<br />
+    ///     (VI) Xóa mềm id mà owner không thấy lỗi bằng exception không tìm thấy và không gọi xóa, nên row của owner khác
+    ///     không bao giờ bị xóa.
     /// </summary>
     [Fact]
-    public async Task DeleteSoftAsync_ShouldThrowArgumentNull_WhenTheTransactionIsMissing()
+    public async Task DeleteSoftAsync_ShouldThrowEntityNotFound_WhenTheTransactionIsMissing()
     {
         // Arrange
         var harness = new Harness(null);
@@ -469,7 +504,7 @@ public class TransactionServiceDebtLockTests
         Func<Task> act = () => harness.Service.DeleteSoftAsync(TransactionId);
 
         // Assert
-        await act.Should().ThrowAsync<ArgumentNullException>();
+        await act.Should().ThrowAsync<EntityNotFoundException>();
         harness.DeleteCalls().Should().Be(0);
     }
 

@@ -518,4 +518,19 @@ public static class CoreFinanceMessages
     ///     (VI) Tên khoản nợ hoặc đối tác vượt <see cref="MaxDebtLabelLength" /> ký tự.
     /// </summary>
     public const string DebtLabelTooLong = "The debt name and counterparty must not exceed 200 characters / Tên khoản nợ và đối tác không được vượt quá 200 ký tự";
+    /// <summary>
+    ///     (EN) A transaction write falls before the account's InitDate; the placeholder is that date as yyyy-MM-dd.<br />
+    ///     (VI) Ghi giao dịch trước InitDate của account; chỗ trống là ngày đó dạng yyyy-MM-dd.
+    /// </summary>
+    public const string TransactionBeforeInitDateFormat = "The transaction date is before the account start date {0} / Ngày giao dịch trước ngày khởi tạo {0} của tài khoản";
+    /// <summary>
+    ///     (EN) The account lock was not granted in time; nothing was written.<br />
+    ///     (VI) Không lấy được khóa account kịp giờ; không ghi gì.
+    /// </summary>
+    public const string AccountBusy = "The account is busy with another change; try again / Tài khoản đang được thao tác khác ghi; hãy thử lại";
+    /// <summary>
+    ///     (EN) A record is missing, deleted or owned by someone else; the three are not told apart.<br />
+    ///     (VI) Bản ghi không tồn tại, đã xóa hoặc của người khác; ba trường hợp không phân biệt.
+    /// </summary>
+    public const string RecordNotFound = "The record was not found / Không tìm thấy dữ liệu";
 }

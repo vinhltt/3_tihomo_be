@@ -85,10 +85,11 @@ public sealed class DebtLockPostgresTests
 
     /// <summary>
     ///     (EN) Changing exactly one locked field of a linked transaction by the smallest amount (0.01, one microsecond,
-    ///     another account, another owner, any deleted marker) answers 409 with the lock code and message and leaves the
-    ///     whole row, xmin included, untouched.<br />
+    ///     another account, any deleted marker) answers 409 with the lock code and message and leaves the whole row,
+    ///     xmin included, untouched. Another user's id is not a change: the edit is saved and the owner is kept.<br />
     ///     (VI) Đổi đúng một trường khóa của giao dịch đang gắn nợ theo lượng nhỏ nhất (0.01, một micro giây, tài khoản
-    ///     khác, owner khác, dấu xóa bất kỳ) trả 409 với mã và thông báo khóa và giữ nguyên toàn bộ row, kể cả xmin.
+    ///     khác, dấu xóa bất kỳ) trả 409 với mã và thông báo khóa và giữ nguyên toàn bộ row, kể cả xmin. User id của người
+    ///     khác không phải thay đổi: lệnh sửa được lưu và owner giữ nguyên.
     /// </summary>
     [Fact]
     public async Task Put_Should_Return_409_And_Leave_The_Row_Untouched_When_Any_Locked_Field_Changes()
@@ -109,7 +110,6 @@ public sealed class DebtLockPostgresTests
             ["AccountId"] = fields => fields["accountId"] = otherAccountId.ToString(),
             ["TransactionDate"] = fields =>
                 fields["transactionDate"] = SeededDate.AddTicks(10).ToString("O", CultureInfo.InvariantCulture),
-            ["UserId"] = fields => fields["userId"] = Guid.NewGuid().ToString(),
             ["Deleted"] = fields => fields["deleted"] = "20261123000000"
         };
 
@@ -126,6 +126,13 @@ public sealed class DebtLockPostgresTests
                 LinkShapes[0].Message, name);
             (await SnapshotAsync(fixture, "transactions", row.Id)).Should().Be(before, name);
         }
+
+        var otherOwner = new Dictionary<string, string>(baseFields) { ["userId"] = Guid.NewGuid().ToString() };
+        using var saved = await PutFormAsync(caller.Http, row.Id, otherOwner);
+        saved.StatusCode.Should().Be(HttpStatusCode.OK, await saved.Content.ReadAsStringAsync());
+        (await fixture.ReadAsync(database => database.Transactions.AsNoTracking()
+            .Where(stored => stored.Id == row.Id).Select(stored => stored.UserId).SingleAsync()))
+            .Should().Be(caller.UserId, "the owner is never taken from the update form");
     }
 
     /// <summary>
@@ -256,9 +263,9 @@ public sealed class DebtLockPostgresTests
     // ------------------------------------------------------------------ transactions: owner and token
 
     /// <summary>
-    ///     (EN) Another owner's DELETE answers 400 and PUT answers a failure other than 409, for a linked and an ordinary
+    ///     (EN) Another owner's DELETE answers 404 and PUT answers a failure other than 409, for a linked and an ordinary
     ///     transaction alike; neither reveals the lock and neither changes the row, xmin included.<br />
-    ///     (VI) DELETE của owner khác trả 400 và PUT trả lỗi khác 409, với cả giao dịch đang gắn nợ lẫn giao dịch thường;
+    ///     (VI) DELETE của owner khác trả 404 và PUT trả lỗi khác 409, với cả giao dịch đang gắn nợ lẫn giao dịch thường;
     ///     cả hai không lộ khóa và không đổi row, kể cả xmin.
     /// </summary>
     [Fact]
@@ -285,7 +292,7 @@ public sealed class DebtLockPostgresTests
             using var put = await PutFormAsync(foreign.Http, row.Id, fields);
 
             // Assert
-            delete.StatusCode.Should().Be(HttpStatusCode.BadRequest, $"{name} DELETE: {await delete.Content.ReadAsStringAsync()}");
+            delete.StatusCode.Should().Be(HttpStatusCode.NotFound, $"{name} DELETE: {await delete.Content.ReadAsStringAsync()}");
             var putContent = await put.Content.ReadAsStringAsync();
             ((int)put.StatusCode).Should().BeGreaterThanOrEqualTo(400, $"{name} PUT: {putContent}");
             put.StatusCode.Should().NotBe(HttpStatusCode.Conflict, $"{name} PUT must not reveal the lock: {putContent}");
@@ -906,6 +913,7 @@ public sealed class DebtLockPostgresTests
 
     private sealed record LockWaiter(int ProcessId, int[] Blockers);
 
+    // A second writer queues on the account's advisory lock before it can reach the row.
     private static async Task<List<LockWaiter>> WaitForWaitersAsync(Thm3PostgresFixture fixture,
         Func<List<LockWaiter>, bool> ready, params Task[] requests)
     {
@@ -919,7 +927,8 @@ public sealed class DebtLockPostgresTests
                 FROM pg_stat_activity
                 WHERE datname = current_database() AND pid <> pg_backend_pid()
                   AND state = 'active' AND wait_event_type = 'Lock'
-                  AND (query ILIKE '%UPDATE transactions%' OR query ILIKE '%UPDATE "transactions"%')
+                  AND (query ILIKE '%UPDATE transactions%' OR query ILIKE '%UPDATE "transactions"%'
+                       OR query ILIKE '%pg_advisory_xact_lock%')
                 """, observer))
             {
                 command.CommandTimeout = 5;

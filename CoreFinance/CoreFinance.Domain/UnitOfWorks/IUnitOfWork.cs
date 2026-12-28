@@ -39,6 +39,12 @@ public interface IUnitOfWork : IDisposable
     Task<IDbContextTransaction> BeginTransactionAsync(CancellationToken cancellationToken = default);
 
     /// <summary>
+    ///     (EN) Whether a database transaction is already open, so a write can join it instead of nesting one.<br />
+    ///     (VI) Đã có transaction cơ sở dữ liệu đang mở hay chưa, để thao tác ghi dùng lại thay vì mở lồng.
+    /// </summary>
+    bool HasActiveTransaction { get; }
+
+    /// <summary>
     ///     (EN) Takes the transaction-scoped advisory lock for the current owner + resource. Requires the open transaction
     ///     started by <see cref="BeginTransactionAsync" />; callers take it before reading the state they mutate.<br />
     ///     (VI) Lấy advisory lock theo transaction cho owner hiện tại + tài nguyên. Cần transaction đang mở do
@@ -60,4 +66,22 @@ public interface IUnitOfWork : IDisposable
     /// <exception cref="OperationCanceledException">(EN) Lock acquisition is cancelled.<br />(VI) Việc lấy khóa bị hủy.</exception>
     /// <exception cref="UnauthorizedAccessException">(EN) No valid current owner exists.<br />(VI) Không có owner hiện tại hợp lệ.</exception>
     Task AcquireOwnerResourceLockAsync(string resource, Guid resourceId, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    ///     (EN) Same lock as the overload without a limit, but gives up after <paramref name="lockTimeout" />. The limit
+    ///     covers only this lock; later statements of the transaction wait without it.<br />
+    ///     (VI) Cùng khóa như overload không giới hạn, nhưng bỏ cuộc sau <paramref name="lockTimeout" />. Giới hạn chỉ áp
+    ///     cho khóa này; các lệnh sau đó trong transaction không bị giới hạn.
+    /// </summary>
+    /// <param name="resource">(EN) The lock namespace.<br />(VI) Không gian tên của khóa.</param>
+    /// <param name="resourceId">(EN) The resource whose mutation is serialized.<br />(VI) Tài nguyên cần tuần tự hóa thay đổi.</param>
+    /// <param name="lockTimeout">(EN) The longest wait for the lock.<br />(VI) Thời gian chờ khóa tối đa.</param>
+    /// <param name="cancellationToken">(EN) Cancels lock acquisition.<br />(VI) Hủy việc chờ lấy khóa.</param>
+    /// <returns>(EN) Completes when the transaction holds the lock.<br />(VI) Hoàn tất khi transaction giữ khóa.</returns>
+    /// <exception cref="ResourceLockTimeoutException">
+    ///     (EN) The wait exceeded the limit; the transaction must be rolled back.<br />
+    ///     (VI) Chờ quá giới hạn; phải rollback transaction.
+    /// </exception>
+    Task AcquireOwnerResourceLockAsync(string resource, Guid resourceId, TimeSpan lockTimeout,
+        CancellationToken cancellationToken = default);
 }

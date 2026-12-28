@@ -1,0 +1,45 @@
+using CoreFinance.Application.Exceptions;
+using CoreFinance.Domain.Constants;
+using CoreFinance.Domain.UnitOfWorks;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc.Filters;
+using Shared.Contracts.Exceptions;
+
+namespace CoreFinance.Api.Infrastructures.Filters;
+
+/// <summary>
+///     (EN) Maps the errors of the transaction write guard and of a missing row to {code,message}. Without it the CRUD
+///     actions, which cannot be changed, answer them with 500.<br />
+///     (VI) Ánh xạ lỗi của điểm kiểm ghi giao dịch và lỗi không tìm thấy sang {code,message}. Không có nó thì các action
+///     CRUD, vốn không được sửa, trả 500.
+/// </summary>
+public sealed class TransactionWriteExceptionFilter : ExceptionFilterAttribute
+{
+    /// <summary>
+    ///     (EN) Whether this filter answers the exception; an action with its own catch-all must let it through.<br />
+    ///     (VI) Filter này có trả lời exception hay không; action tự bắt mọi lỗi phải để nó đi qua.
+    /// </summary>
+    public static bool Handles(Exception exception) => Map(exception) != null;
+
+    /// <inheritdoc />
+    public override void OnException(ExceptionContext context)
+    {
+        if (Map(context.Exception) is not { } result) return;
+        context.Result = result;
+        context.ExceptionHandled = true;
+    }
+
+    private static ObjectResult? Map(Exception exception) => exception switch
+    {
+        TransactionBeforeInitDateException => Error(StatusCodes.Status409Conflict,
+            CoreFinanceErrorCodes.TransactionBeforeInitDate, exception.Message),
+        ResourceLockTimeoutException => Error(StatusCodes.Status409Conflict, CoreFinanceErrorCodes.AccountBusy,
+            CoreFinanceMessages.AccountBusy),
+        EntityNotFoundException => Error(StatusCodes.Status404NotFound, CoreFinanceErrorCodes.ResourceNotFound,
+            CoreFinanceMessages.RecordNotFound),
+        _ => null
+    };
+
+    private static ObjectResult Error(int status, string code, string message) =>
+        new(new { code, message }) { StatusCode = status };
+}

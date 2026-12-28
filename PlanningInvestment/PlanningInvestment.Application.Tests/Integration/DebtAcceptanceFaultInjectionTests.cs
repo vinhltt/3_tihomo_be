@@ -52,6 +52,53 @@ public class DebtAcceptanceFaultInjectionTests
     }
 
     [Fact]
+    public async Task A_Payment_CoreFinance_Stored_Should_Be_Sent_Again_Without_The_Start_Of_The_Account_Blocking_It()
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync();
+        var debt = await NewDebtAsync(user, "Borrow");
+        var key = Guid.NewGuid();
+        world.Faults.Break("/record", afterSend: true);
+        var payment = await PayAsync(user, debt, account, 300m, 0m, key);
+        payment.Text("status").Should().Be("Pending");
+        world.Faults.Clear();
+        // The API only moves the start of an account earlier, so the test writes the later day itself.
+        (await user.QueryCoreAsync($"UPDATE accounts SET init_date = '2026-02-04' WHERE id = '{account}' AND user_id = @user RETURNING id",
+            reader => reader.GetGuid(0))).Should().Equal(account);
+        (await TryPayAsync(user, debt, account, 1m, 0m, Guid.NewGuid())).ShouldBeRefused(HttpStatusCode.Conflict, "transaction_before_init_date");
+
+        var resynced = await user.PostAsync($"/{debt}/payments/{payment.Id()}/resync");
+        var repeated = await PayAsync(user, debt, account, 300m, 0m, key);
+
+        (resynced.Status, resynced.Body.Text("status")).Should().Be((HttpStatusCode.OK, "Applied"));
+        (repeated.Id(), repeated.Text("status")).Should().Be((payment.Id(), "Applied"));
+        (await user.CoreRowsAsync()).Should().ContainSingle().Which.Id.Should().Be(resynced.Body.Guid("transactionId"));
+        await ShouldBeAsync(user, debt, 700m, warns: false);
+    }
+
+    // An accepted limit: only the first call takes a refused payment back, so one that already waits stays until its owner cancels it.
+    [Fact]
+    public async Task A_Waiting_Payment_Before_The_Start_Of_The_Account_Should_Wait_Until_It_Is_Cancelled()
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync(initDate: "2026-02-04");
+        var debt = await NewDebtAsync(user, "Borrow");
+        world.Faults.Break("/record", afterSend: false);
+        var payment = (await PayAsync(user, debt, account, 300m, 0m, Guid.NewGuid())).Id();
+        world.Faults.Clear();
+
+        (await user.PostAsync($"/{debt}/payments/{payment}/resync")).ShouldBeRefused(HttpStatusCode.Conflict, "transaction_before_init_date");
+
+        await ShouldBeAsync(user, debt, 1000m, warns: true);
+        await world.Fixture.ExecuteAsync($"UPDATE debt_payments SET created_at = now() - interval '61 seconds' WHERE id = '{payment}'");
+        (await user.PostAsync($"/{debt}/payments/{payment}/cancel")).Status.Should().Be(HttpStatusCode.OK);
+        await ShouldBeAsync(user, debt, 1000m, warns: false);
+        (await user.CoreRowsAsync()).Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task One_Payment_Sent_Many_Times_Should_Create_One_Transaction_And_Lower_The_Balance_Once()
     {
         await using var world = await DebtApiWorld.CreateAsync();

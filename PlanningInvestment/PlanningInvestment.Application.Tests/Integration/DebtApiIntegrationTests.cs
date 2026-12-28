@@ -431,6 +431,35 @@ public class DebtApiIntegrationTests
         (await user.CoreRowsAsync()).Should().Equal(rows);
     }
 
+    [Theory]
+    [InlineData("Borrow", "PersonalLoan")]
+    [InlineData("Lend", "PersonalLending")]
+    public async Task Create_Should_Store_No_Debt_When_The_Disbursement_Is_Before_The_Start_Of_The_Account(string direction, string type)
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync(initDate: "2026-01-16");
+        var body = NewDebt(direction: direction, type: type, amount: 500m);
+
+        // Without a date the disbursement takes the start of the debt, 2026-01-15.
+        foreach (var disbursement in new object[]
+                 {
+                     new { mode = "create", accountId = account }, new { mode = "create", accountId = account, date = "2026-01-15" }
+                 })
+        {
+            var refusal = await user.PostAsync("", body.With("disbursement", disbursement));
+            refusal.ShouldBeRefused(HttpStatusCode.Conflict, "transaction_before_init_date");
+            refusal.Body.Text("message").Should().Contain("2026-01-16");
+        }
+
+        (await world.Fixture.ScalarAsync<long>("SELECT count(*) FROM debts")).Should().Be(0, "no debt stays provisioning");
+        (await user.CoreRowsAsync()).Should().BeEmpty();
+
+        var debt = await user.CreateAsync(body.With("disbursement", new { mode = "create", accountId = account, date = "2026-01-16" }));
+        debt.Text("status").Should().Be("Active");
+        (await user.CoreRowsAsync()).Should().ContainSingle().Which.Day.Should().Be("2026-01-16", "the first day of the account is allowed");
+    }
+
     public static TheoryData<string, bool> LostAnswers() => new()
     {
         { "create", false }, { "create", true }, { "link", false }, { "link", true }
@@ -1121,10 +1150,12 @@ internal sealed record DebtApiUser(Guid Id, HttpClient Debts, HttpClient Core)
 
     // ------------------------------------------------------------------ CoreFinance side
 
-    public async Task<Guid> CreateAccountAsync(string currency = "VND") => await CoreIdAsync("/api/Account", new Dictionary<string, string>
-    {
-        ["Name"] = $"Ví {currency}", ["Type"] = "Bank", ["Currency"] = currency, ["InitialBalance"] = "1000000"
-    });
+    // The tests write transactions on fixed past days, which an account starting today would reject.
+    public async Task<Guid> CreateAccountAsync(string currency = "VND", string initDate = "2000-01-01") =>
+        await CoreIdAsync("/api/Account", new Dictionary<string, string>
+        {
+            ["Name"] = $"Ví {currency}", ["Type"] = "Bank", ["Currency"] = currency, ["InitialBalance"] = "1000000", ["InitDate"] = initDate
+        });
 
     public async Task<Guid> CreateCoreTransactionAsync(Guid accountId, decimal received = 0, decimal spent = 0,
         string category = "Expense") =>

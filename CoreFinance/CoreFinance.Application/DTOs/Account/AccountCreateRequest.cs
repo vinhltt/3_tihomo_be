@@ -47,6 +47,13 @@ public class AccountCreateRequest : BaseCreateRequest, IUserRequest
     public decimal InitialBalance { get; set; }
 
     /// <summary>
+    ///     The UTC+7 business day on which the account starts; omitted or 0001-01-01 means today, a later day is
+    ///     rejected. (EN)<br />
+    ///     Ngày nghiệp vụ UTC+7 account bắt đầu; bỏ trống hoặc 0001-01-01 là hôm nay, ngày muộn hơn bị từ chối. (VI)
+    /// </summary>
+    public DateOnly? InitDate { get; set; }
+
+    /// <summary>
     ///     The available credit limit for credit card accounts (optional). (EN)<br />
     ///     Hạn mức tín dụng khả dụng cho tài khoản thẻ tín dụng (tùy chọn). (VI)
     /// </summary>

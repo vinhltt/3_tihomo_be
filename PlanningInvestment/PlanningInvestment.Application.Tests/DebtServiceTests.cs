@@ -239,6 +239,23 @@ public class DebtServiceTests
         refusal.Message.Should().Be("some message");
     }
 
+    [Fact]
+    public async Task Client_Should_Report_A_Refusal_When_CoreFinance_Answers_That_The_Date_Is_Before_The_Start_Of_The_Account()
+    {
+        var client = Client(HttpStatusCode.Conflict, """{"code":"transaction_before_init_date","message":"before 2026-02-03"}""");
+        var payment = new CoreFinancePaymentRequest("create", "borrow", 10.5m, 0m, Guid.NewGuid(), "2026-02-02", null, null, "Loan");
+
+        foreach (var call in new Func<Task>[]
+                 {
+                     () => client.RecordPaymentAsync(Guid.NewGuid(), Guid.NewGuid(), payment),
+                     () => client.RecordDisbursementAsync(Guid.NewGuid(), AnyDisbursement())
+                 })
+        {
+            var refusal = (await call.Should().ThrowAsync<CoreFinanceRejectedException>()).Which;
+            (refusal.StatusCode, refusal.Code, refusal.Message).Should().Be((409, "transaction_before_init_date", "before 2026-02-03"));
+        }
+    }
+
     [Theory]
     [InlineData(400, "")]
     [InlineData(404, "")]

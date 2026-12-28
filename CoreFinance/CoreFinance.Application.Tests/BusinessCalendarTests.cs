@@ -187,4 +187,29 @@ public class BusinessCalendarTests
         first.Kind.Should().Be(DateTimeKind.Unspecified);
         first.TimeOfDay.Should().Be(TimeSpan.Zero);
     }
+
+    /// <summary>
+    ///     (EN) A stored UTC timestamp belongs to its UTC+7 date: 00:00 and 06:59 Vietnam time fall on the date after the
+    ///     stored UTC date, 23:59:59 Vietnam time and 07:00 Vietnam time fall on the stored UTC date, and the year boundary
+    ///     rolls over.<br />
+    ///     (VI) Timestamp UTC đã lưu thuộc ngày UTC+7: 00:00 và 06:59 giờ Việt Nam rơi vào ngày sau ngày UTC đã lưu,
+    ///     23:59:59 và 07:00 giờ Việt Nam rơi vào đúng ngày UTC đã lưu, và biên năm được chuyển sang năm mới.
+    /// </summary>
+    [Theory]
+    [InlineData("2026-03-09T16:59:59", "2026-03-09")] // 23:59:59 Vietnam time
+    [InlineData("2026-03-09T17:00:00", "2026-03-10")] // 00:00 Vietnam time
+    [InlineData("2026-03-09T23:59:00", "2026-03-10")] // 06:59 Vietnam time
+    [InlineData("2026-03-10T00:00:00", "2026-03-10")] // 07:00 Vietnam time
+    [InlineData("2026-12-31T17:00:00", "2027-01-01")]
+    public void DateOf_ShouldReturnUtcPlus7Date_WhenStoredTimestampIsUtc(string stored, string expectedDate)
+    {
+        // Arrange
+        var storedTimestamp = DateTime.Parse(stored, CultureInfo.InvariantCulture);
+
+        // Act
+        var date = BusinessCalendar.DateOf(storedTimestamp);
+
+        // Assert
+        date.Should().Be(DateOnly.Parse(expectedDate, CultureInfo.InvariantCulture));
+    }
 }

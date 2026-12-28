@@ -46,6 +46,12 @@ public class AccountViewModel : BaseViewModel<Guid>
     public decimal InitialBalance { get; set; }
 
     /// <summary>
+    ///     The UTC+7 business day on which the account starts. (EN)<br />
+    ///     Ngày nghiệp vụ UTC+7 account bắt đầu. (VI)
+    /// </summary>
+    public DateOnly? InitDate { get; set; }
+
+    /// <summary>
     ///     The current balance of the account. (EN)<br />
     ///     Số dư hiện tại của tài khoản. (VI)
     /// </summary>

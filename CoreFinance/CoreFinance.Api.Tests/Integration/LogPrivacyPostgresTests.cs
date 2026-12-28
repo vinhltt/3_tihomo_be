@@ -90,9 +90,9 @@ public class LogPrivacyPostgresTests
     }
 
     /// <summary>
-    ///     (EN) An insert rejected by a foreign key fails in PostgreSQL and leaves the submitted values out of logs and
+    ///     (EN) An insert rejected by a column limit fails in PostgreSQL and leaves the submitted values out of logs and
     ///     spans.<br />
-    ///     (VI) Lệnh insert bị khóa ngoại từ chối lỗi ở PostgreSQL và không để giá trị đã gửi vào log và span.
+    ///     (VI) Lệnh insert bị giới hạn độ dài cột từ chối lỗi ở PostgreSQL và không để giá trị đã gửi vào log và span.
     /// </summary>
     [Fact]
     public async Task FailedDatabaseCommand_ShouldNotCopyMarkersIntoLogsOrSpans()
@@ -100,14 +100,25 @@ public class LogPrivacyPostgresTests
         await using var host = await LogPrivacyHost.CreateOnPostgresAsync();
         using var client = CreateClient(host);
         var markers = Markers.New();
+        var accountId = Guid.CreateVersion7();
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<CoreFinanceDbContext>();
+            context.Accounts.Add(new Account
+            {
+                Id = accountId, UserId = _userId, Name = "Seeded account", Type = AccountType.Bank, Currency = "USD"
+            });
+            await context.SaveChangesAsync();
+        }
 
-        // No account has this id, so only the database can reject the row.
-        var request = () => client.PostAsync("/api/Transaction",
-            new FormUrlEncodedContent(TransactionForm(Guid.CreateVersion7(), markers)));
+        // No validator limits the transaction code, so only the database can reject the row.
+        var form = TransactionForm(accountId, markers);
+        form["TransactionCode"] = new string('x', 51);
+        var request = () => client.PostAsync("/api/Transaction", new FormUrlEncodedContent(form));
 
         var failure = await request.Should().ThrowAsync<DbUpdateException>();
         failure.WithInnerException<PostgresException>()
-            .Which.SqlState.Should().Be(PostgresErrorCodes.ForeignKeyViolation);
+            .Which.SqlState.Should().Be(PostgresErrorCodes.StringDataRightTruncation);
         var errorLog = host.Logs.Single(log => log.Level == LogEventLevel.Error
                                                && log.Property("SourceContext") == typeof(CorrelationMiddleware).FullName);
         var traceId = errorLog.Property("TraceId")!;
@@ -214,7 +225,8 @@ public class LogPrivacyPostgresTests
             Content = new FormUrlEncodedContent(new Dictionary<string, string>
             {
                 ["Name"] = markers.AccountName, ["Type"] = nameof(AccountType.Bank), ["Currency"] = "USD",
-                ["CardNumber"] = markers.CardNumber, ["InitialBalance"] = Balance
+                ["CardNumber"] = markers.CardNumber, ["InitialBalance"] = Balance,
+                ["InitDate"] = BackendFinanceClient.PastInitDate
             })
         };
         using var accountResponse = await client.SendAsync(accountRequest);

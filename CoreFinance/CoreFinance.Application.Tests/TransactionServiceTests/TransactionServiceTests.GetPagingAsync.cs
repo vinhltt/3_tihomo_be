@@ -411,4 +411,72 @@ public partial class TransactionServiceTests
         result.Data.Count().Should().Be(2); // Should return all transactions when search is empty
         result.Pagination.TotalRow.Should().Be(2);
     }
+
+    /// <summary>
+    ///     (EN) With null or empty orders, GetPagingAsync lists by TransactionDate, then No, then Id, all descending.<br />
+    ///     (VI) Khi orders là null hoặc rỗng, GetPagingAsync xếp theo TransactionDate, rồi No, rồi Id, đều giảm dần.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GetPagingAsync_ShouldOrderByTransactionDateNoAndIdDescending_WhenOrdersAreNullOrEmpty(
+        bool sendEmptyList)
+    {
+        // Arrange
+        var service = BuildPagingService(UnorderedRows());
+        var request = new FilterBodyRequest
+        {
+            Orders = sendEmptyList ? new List<SortDescriptor>() : null,
+            Pagination = new Pagination { PageIndex = 1, PageSize = 10 }
+        };
+
+        // Act
+        var result = await service.GetPagingAsync(request);
+
+        // Assert
+        result!.Data!.Select(row => row.Id).Should().Equal(RowId(1), RowId(4), RowId(2), RowId(5), RowId(6));
+    }
+
+    /// <summary>
+    ///     (EN) Sent orders (No, then Id, ascending) decide the result and stay as sent on the request.<br />
+    ///     (VI) Orders do client gửi (No, rồi Id, tăng dần) quyết định kết quả và giữ nguyên trên request.
+    /// </summary>
+    [Fact]
+    public async Task GetPagingAsync_ShouldKeepSentOrders_WhenOrdersAreSent()
+    {
+        // Arrange
+        var service = BuildPagingService(UnorderedRows());
+        var request = new FilterBodyRequest
+        {
+            Orders = new List<SortDescriptor>
+            {
+                new() { Field = "No", Direction = SortDirection.Asc },
+                new() { Field = "Id", Direction = SortDirection.Asc }
+            },
+            Pagination = new Pagination { PageIndex = 1, PageSize = 10 }
+        };
+
+        // Act
+        var result = await service.GetPagingAsync(request);
+
+        // Assert
+        result!.Data!.Select(row => row.Id).Should().Equal(RowId(1), RowId(5), RowId(2), RowId(4), RowId(6));
+        request.Orders.Should().BeEquivalentTo(new[]
+        {
+            new SortDescriptor { Field = "No", Direction = SortDirection.Asc },
+            new SortDescriptor { Field = "Id", Direction = SortDirection.Asc }
+        }, options => options.WithStrictOrdering());
+    }
+
+    // The list order is not the expected one, and ids follow neither the dates nor No.
+    private static List<Transaction> UnorderedRows() =>
+    [
+        new() { Id = RowId(5), TransactionDate = new DateTime(2026, 5, 10, 9, 0, 0), No = 1 },
+        new() { Id = RowId(6), TransactionDate = new DateTime(2026, 5, 9, 9, 0, 0), No = 9 },
+        new() { Id = RowId(2), TransactionDate = new DateTime(2026, 5, 10, 9, 0, 0), No = 2 },
+        new() { Id = RowId(1), TransactionDate = new DateTime(2026, 5, 10, 10, 0, 0), No = 0.5 },
+        new() { Id = RowId(4), TransactionDate = new DateTime(2026, 5, 10, 9, 0, 0), No = 2 }
+    ];
+
+    private static Guid RowId(int number) => new($"00000000-0000-0000-0000-{number:D12}");
 }

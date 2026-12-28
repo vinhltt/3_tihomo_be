@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Linq.Expressions;
 using System.Text.Json;
 using CoreFinance.Application.DTOs.DebtIntegration;
@@ -954,6 +955,172 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
         }
     }
 
+    // ------------------------------------------------------------------ account lock and InitDate
+
+    /// <summary>
+    ///     (EN) Creating a debt transaction and deleting the debt's disbursement take the debt lock first and then the
+    ///     account lock with a five-second limit, both before the save.<br />
+    ///     (VI) Tạo giao dịch nợ và xóa giải ngân của khoản lấy khóa khoản trước, rồi khóa account với giới hạn năm giây,
+    ///     cả hai trước khi lưu.
+    /// </summary>
+    [Theory]
+    [InlineData("payment")]
+    [InlineData("disbursement")]
+    [InlineData("delete")]
+    public async Task DebtWrite_ShouldLockTheDebtThenTheAccount_WhenItCreatesOrDeletesATransaction(string operation)
+    {
+        // Arrange
+        var harness = DebtHarnessFor(operation);
+
+        // Act
+        var outcome = await RunAccountWriteAsync(harness, operation);
+
+        // Assert
+        outcome.Outcome.Should().Be(ExpectedTransactionActionOutcome.Success);
+        var debtLock = harness.Calls.IndexOf($"lock:debt:{DebtId}");
+        var accountLock = harness.Calls.IndexOf($"lock:account:{AccountId}");
+        debtLock.Should().BeGreaterThan(-1);
+        accountLock.Should().BeGreaterThan(debtLock);
+        harness.Calls.IndexOf("save").Should().BeGreaterThan(accountLock);
+        harness.LockTimeouts.Should().OnlyContain(timeout => timeout == TimeSpan.FromSeconds(5))
+            .And.NotBeEmpty();
+    }
+
+    /// <summary>
+    ///     (EN) Releasing a payment and closing a debt never lock an account.<br />
+    ///     (VI) Gỡ thanh toán và đóng khoản nợ không bao giờ khóa account.
+    /// </summary>
+    [Theory]
+    [InlineData("release")]
+    [InlineData("close")]
+    public async Task DebtWrite_ShouldNotLockAnAccount_WhenItOnlyUnlinksOrCloses(string operation)
+    {
+        // Arrange
+        var linked = DebtServiceHarness.Linked(DebtServiceHarness.ExistingTransaction(), DebtId, PaymentId,
+            DebtLinkKind.Payment, PaymentId);
+        var harness = new DebtServiceHarness(transactions: [linked]);
+
+        // Act
+        if (operation == "release")
+            await harness.Integration.ReleasePaymentAsync(DebtId, PaymentId);
+        else
+            await harness.Integration.CloseAsync(DebtId);
+
+        // Assert
+        harness.Calls.Should().NotContain(call => call.StartsWith("lock:account:", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    ///     (EN) An account lock that is not granted in time answers a concurrency conflict, which the caller treats as
+    ///     temporary, and writes nothing.<br />
+    ///     (VI) Khóa account không lấy được kịp giờ trả xung đột đồng thời, bên gọi coi là tạm thời, và không ghi gì.
+    /// </summary>
+    [Theory]
+    [InlineData("payment")]
+    [InlineData("disbursement")]
+    [InlineData("delete")]
+    public async Task DebtWrite_ShouldReturnConcurrencyConflictAndWriteNothing_WhenTheAccountIsBusy(string operation)
+    {
+        // Arrange
+        var harness = DebtHarnessFor(operation);
+        harness.UnitOfWork.Setup(u => u.AcquireOwnerResourceLockAsync("account", AccountId, It.IsAny<TimeSpan>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ResourceLockTimeoutException());
+        var before = harness.Snapshot();
+
+        // Act
+        var outcome = await RunAccountWriteAsync(harness, operation);
+
+        // Assert
+        outcome.Outcome.Should().Be(ExpectedTransactionActionOutcome.Conflict);
+        outcome.Code.Should().Be("concurrency_conflict");
+        harness.ShouldHaveWrittenNothing(before);
+        harness.ShouldHaveRolledBackOnly();
+    }
+
+    /// <summary>
+    ///     (EN) A debt transaction dated the day before the account's InitDate is refused with its own conflict code and a
+    ///     message naming the date, and writes nothing.<br />
+    ///     (VI) Giao dịch nợ có ngày liền trước InitDate của account bị từ chối bằng mã xung đột riêng và message nêu ngày,
+    ///     và không ghi gì.
+    /// </summary>
+    [Theory]
+    [InlineData("payment", "2026-11-24")]
+    [InlineData("disbursement", "2026-11-21")]
+    public async Task DebtWrite_ShouldReturnTheInitDateConflictAndWriteNothing_WhenTheDayIsBeforeInitDate(
+        string operation, string initDate)
+    {
+        // Arrange
+        var harness = DebtHarnessFor(operation);
+        harness.Accounts.Single(account => account.Id == AccountId).InitDate =
+            DateOnly.ParseExact(initDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+        var before = harness.Snapshot();
+
+        // Act
+        var outcome = await RunAccountWriteAsync(harness, operation);
+
+        // Assert
+        outcome.Outcome.Should().Be(ExpectedTransactionActionOutcome.Conflict);
+        outcome.Code.Should().Be("transaction_before_init_date");
+        outcome.Message.Should().Contain(initDate);
+        harness.ShouldHaveWrittenNothing(before);
+    }
+
+    /// <summary>
+    ///     (EN) A debt transaction dated on the account's InitDate is accepted.<br />
+    ///     (VI) Giao dịch nợ đúng ngày InitDate của account được chấp nhận.
+    /// </summary>
+    [Theory]
+    [InlineData("payment", "2026-11-23")]
+    [InlineData("disbursement", "2026-11-20")]
+    public async Task DebtWrite_ShouldSucceed_WhenTheDayIsTheInitDate(string operation, string initDate)
+    {
+        // Arrange
+        var harness = DebtHarnessFor(operation);
+        harness.Accounts.Single(account => account.Id == AccountId).InitDate =
+            DateOnly.ParseExact(initDate, "yyyy-MM-dd", CultureInfo.InvariantCulture);
+
+        // Act
+        var outcome = await RunAccountWriteAsync(harness, operation);
+
+        // Assert
+        outcome.Outcome.Should().Be(ExpectedTransactionActionOutcome.Success);
+        harness.CreatedTransactions.Should().ContainSingle();
+    }
+
+    // Delete starts from the disbursement the system created; the two records start from an empty ledger.
+    private static DebtServiceHarness DebtHarnessFor(string operation) => operation == "delete"
+        ? new DebtServiceHarness(transactions:
+        [
+            DebtServiceHarness.Linked(DebtServiceHarness.ExistingTransaction(spent: 0m, revenue: 5000m), DebtId, DebtId,
+                DebtLinkKind.Disbursement, DebtId)
+        ])
+        : new DebtServiceHarness();
+
+    private static async Task<(ExpectedTransactionActionOutcome Outcome, string? Code, string? Message)>
+        RunAccountWriteAsync(DebtServiceHarness harness, string operation)
+    {
+        switch (operation)
+        {
+            case "payment":
+                var payment = await harness.Integration.RecordPaymentAsync(DebtId, PaymentId, CreateRequest());
+                return (payment.Outcome, payment.Code, payment.Message);
+            case "disbursement":
+                var disbursement = await harness.Integration.RecordDisbursementAsync(DebtId,
+                    new DebtDisbursementRequest
+                    {
+                        Mode = "create", Direction = "borrow", Amount = 5000m, AccountId = AccountId,
+                        Date = "2026-11-20", DebtName = "Car loan"
+                    });
+                return (disbursement.Outcome, disbursement.Code, disbursement.Message);
+            case "delete":
+                var deleted = await harness.Integration.DeleteAsync(DebtId);
+                return (deleted.Outcome, deleted.Code, deleted.Message);
+            default:
+                throw new ArgumentOutOfRangeException(nameof(operation));
+        }
+    }
+
     // ------------------------------------------------------------------ write failures
 
     /// <summary>
@@ -1200,8 +1367,22 @@ internal sealed class DebtServiceHarness
         UnitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(accountRepository.Object);
         UnitOfWork.Setup(u => u.SaveChangesAsync(It.IsAny<CancellationToken>()))
             .Callback(() => Calls.Add("save")).ReturnsAsync(1);
+        var transactionIsOpen = false;
+        UnitOfWork.SetupGet(u => u.HasActiveTransaction).Returns(() => transactionIsOpen);
         UnitOfWork.Setup(u => u.BeginTransactionAsync(It.IsAny<CancellationToken>()))
-            .Callback(() => Calls.Add("begin")).ReturnsAsync(DbTransaction.Object);
+            .Callback(() =>
+            {
+                transactionIsOpen = true;
+                Calls.Add("begin");
+            }).ReturnsAsync(DbTransaction.Object);
+        UnitOfWork.Setup(u => u.AcquireOwnerResourceLockAsync(It.IsAny<string>(), It.IsAny<Guid>(),
+                It.IsAny<TimeSpan>(), It.IsAny<CancellationToken>()))
+            .Callback<string, Guid, TimeSpan, CancellationToken>((resource, id, timeout, _) =>
+            {
+                Calls.Add($"lock:{resource}:{id}");
+                LockTimeouts.Add(timeout);
+            })
+            .Returns(Task.CompletedTask);
         UnitOfWork.Setup(u => u.AcquireOwnerResourceLockAsync(It.IsAny<string>(), It.IsAny<Guid>(),
                 It.IsAny<CancellationToken>()))
             .Callback<string, Guid, CancellationToken>((resource, id, _) => Calls.Add($"lock:{resource}:{id}"))
@@ -1212,7 +1393,7 @@ internal sealed class DebtServiceHarness
 
         Integration = new DebtIntegrationService(UnitOfWork.Object, new DebtPaymentRecordRequestValidator(),
             new DebtDisbursementRequestValidator(), transactionValidator ?? new CreateTransactionRequestValidator(),
-            TestHelpers.CreateMapper(), IntegrationLogger.Object);
+            TestHelpers.CreateMapper(), IntegrationLogger.Object, new TransactionWriteGuard(UnitOfWork.Object));
         Schedules = new DebtInstallmentService(UnitOfWork.Object, new DebtScheduleRequestValidator(),
             new DebtInstallmentAdjustRequestValidator(), new DebtLabelsRequestValidator(),
             new Mock<ILogger<DebtInstallmentService>>().Object);
@@ -1224,6 +1405,7 @@ internal sealed class DebtServiceHarness
     public List<Transaction> CreatedTransactions { get; } = [];
     public List<ExpectedTransaction> CreatedPeriods { get; } = [];
     public List<string> Calls { get; } = [];
+    public List<TimeSpan> LockTimeouts { get; } = [];
     public Mock<IUnitOfWork> UnitOfWork { get; } = new();
     public Mock<IDbContextTransaction> DbTransaction { get; } = new();
     public Mock<ILogger<DebtIntegrationService>> IntegrationLogger { get; } = new();

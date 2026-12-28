@@ -26,6 +26,14 @@ public class BusinessCalendar(TimeProvider timeProvider)
         DateTimeKind.Unspecified);
 
     /// <summary>
+    ///     (EN) Business date of a stored timestamp. Stored values are UTC, so the date is the calendar date of
+    ///     <paramref name="stored" /> plus <see cref="Offset" />.<br />
+    ///     (VI) Ngày nghiệp vụ của một timestamp đã lưu. Giá trị lưu là UTC, nên ngày là ngày lịch của
+    ///     <paramref name="stored" /> cộng <see cref="Offset" />.
+    /// </summary>
+    public static DateOnly DateOf(DateTime stored) => DateOnly.FromDateTime(stored.Add(Offset));
+
+    /// <summary>
     ///     (EN) Month step of a month-based frequency (1/3/6/12), or null for day-based frequencies.<br />
     ///     (VI) Bước tháng của tần suất theo tháng (1/3/6/12), hoặc null với tần suất theo ngày.
     /// </summary>

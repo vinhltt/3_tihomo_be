@@ -114,6 +114,40 @@ public class DebtAcceptanceIsolationTests
         (await stranger.CoreRowsAsync()).Should().NotContain(row => row.Id == transaction);
     }
 
+    [Fact]
+    public async Task Another_User_Should_Get_404_And_Never_The_Start_Of_An_Account_When_The_Date_Is_Before_It()
+    {
+        const string initDate = "2026-05-01", early = "2026-02-03";
+        await using var world = await DebtApiWorld.CreateAsync();
+        DebtApiUser owner = world.NewUser(), stranger = world.NewUser();
+        Guid account = await owner.CreateAccountAsync(initDate: initDate), strangersAccount = await stranger.CreateAccountAsync(initDate: initDate);
+        Guid debt = await NewDebtAsync(owner), strangersDebt = await NewDebtAsync(stranger);
+        object payment = new { mode = "create", direction = "borrow", principal = 1m, interest = 0m, accountId = account, paymentDate = early, debtName = "x" },
+            disbursement = new { mode = "create", direction = "borrow", amount = 1m, accountId = account, date = early, debtName = "x" };
+        Task<Reply> RecordAsync(DebtApiUser user) => CoreAsync(user, HttpMethod.Post, $"/internal/debt/{Guid.NewGuid()}/payments/{Guid.NewGuid()}/record", payment);
+        Task<Reply> DisburseAsync(DebtApiUser user) => CoreAsync(user, HttpMethod.Post, $"/internal/debt/{Guid.NewGuid()}/disbursement", disbursement);
+
+        // The owner is refused for the date, so only ownership makes the difference below.
+        foreach (var reply in new[] { await TryPayAsync(owner, debt, account, 1m), await RecordAsync(owner), await DisburseAsync(owner) })
+            reply.ShouldBeRefused(HttpStatusCode.Conflict, "transaction_before_init_date");
+
+        foreach (var (reply, code) in new[]
+                 {
+                     (await TryPayAsync(stranger, debt, strangersAccount, 1m), "DEBT_NOT_FOUND"),
+                     (await TryPayAsync(stranger, strangersDebt, account, 1m), "account_not_found"),
+                     (await stranger.PostAsync("", Body().With("disbursement", new { mode = "create", accountId = account, date = early })), "account_not_found"),
+                     (await RecordAsync(stranger), "account_not_found"), (await DisburseAsync(stranger), "account_not_found")
+                 })
+        {
+            reply.ShouldBeRefused(HttpStatusCode.NotFound, code);
+            reply.Body.ToString().Should().NotContain(initDate);
+        }
+
+        (await world.Fixture.ScalarAsync<long>("SELECT count(*) FROM debt_payments")).Should().Be(0);
+        (await world.Fixture.ScalarAsync<long>("SELECT count(*) FROM debts")).Should().Be(2, "the refused disbursement left no debt");
+        (await owner.CoreRowsAsync()).Concat(await stranger.CoreRowsAsync()).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData("payment")]
     [InlineData("linked payment")]
@@ -155,7 +189,7 @@ public class DebtAcceptanceIsolationTests
                  {
                      ("spentAmount", "1"), ("revenueAmount", "1"), ("accountId", (await user.CreateAccountAsync()).ToString()),
                      ("transactionDate", stored.GetProperty("transactionDate").GetDateTime().AddSeconds(1).ToString("O", CultureInfo.InvariantCulture)),
-                     ("userId", Guid.NewGuid().ToString()), ("deleted", "x")
+                     ("deleted", "x")
                  })
         {
             var refused = await PutAsync(user, stored, field, value);
@@ -165,6 +199,10 @@ public class DebtAcceptanceIsolationTests
         (await CoreAsync(user, HttpMethod.Delete, $"/api/Transaction/{transaction}")).ShouldBeRefused(HttpStatusCode.Conflict, Locked);
         (await CoreStateAsync(user)).Should().Be(row);
 
+        // The owner comes from the sign-in, so another user's id in the form changes nothing.
+        (await PutAsync(user, stored, "userId", Guid.NewGuid().ToString())).Status.Should().Be(HttpStatusCode.OK, "the owner in the form is ignored");
+        (await user.QueryCoreAsync($"SELECT user_id FROM transactions WHERE id = '{transaction}'", reader => reader.GetGuid(0)))
+            .Should().Equal(user.Id);
         (await PutAsync(user, stored, "description", "Edited")).Status.Should().Be(HttpStatusCode.OK, "the description is not locked");
         var balance = (await user.GetAsync($"/{debt}")).Body.Number("currentBalance");
 

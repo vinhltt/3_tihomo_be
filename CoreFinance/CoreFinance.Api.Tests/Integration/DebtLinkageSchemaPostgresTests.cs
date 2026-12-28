@@ -497,12 +497,15 @@ public sealed class DebtLinkageSchemaPostgresTests
     {
         // Arrange
         await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        var owner = Guid.NewGuid();
+        // Migrating up again runs the later ownership check, so the seeded rows need an account of the same owner.
+        using var api = await fixture.LoginAsync("debt-linkage-migration-roundtrip");
+        var owner = api.UserId;
+        var accountId = await api.CreateAccountAsync("Round-trip account");
         var transactionId = Guid.NewGuid();
         var linkedTransactionId = Guid.NewGuid();
         var periodId = Guid.NewGuid();
-        await InsertTransactionAsync(fixture, transactionId, owner);
-        await InsertTransactionAsync(fixture, linkedTransactionId, owner,
+        await InsertTransactionAsync(fixture, transactionId, owner, Uuid("account_id", accountId));
+        await InsertTransactionAsync(fixture, linkedTransactionId, owner, Uuid("account_id", accountId),
             Uuid("debt_id", Guid.NewGuid()), Uuid("debt_link_id", Guid.NewGuid()), Int("debt_link_kind", (int)DebtLinkKind.Payment));
         await InsertPendingPeriodAsync(fixture, periodId, owner);
         var appliedBefore = (await fixture.ReadAsync(db => db.Database.GetAppliedMigrationsAsync())).ToList();

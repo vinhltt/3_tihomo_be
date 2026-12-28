@@ -23,7 +23,8 @@ public class DebtIntegrationService(
     IValidator<DebtDisbursementRequest> disbursementValidator,
     IValidator<TransactionCreateRequest> transactionValidator,
     IMapper mapper,
-    ILogger<DebtIntegrationService> logger) : IDebtIntegrationService
+    ILogger<DebtIntegrationService> logger,
+    TransactionWriteGuard writeGuard) : IDebtIntegrationService
 {
     private const string DebtCurrency = "VND";
 
@@ -140,12 +141,13 @@ public class DebtIntegrationService(
         {
             var linked = await Transactions.GetQueryableTable().Where(t => t.DebtId == debtId).ToListAsync(cancellationToken);
             if (linked.Any(t => t.DebtLinkPermanent)) return PermanentlyLocked();
+            await writeGuard.LockAccountsAsync(linked.Where(row => IsOwnDisbursement(row, debtId))
+                .Select(row => row.AccountId).ToList(), cancellationToken);
 
             await unitOfWork.CancelPendingInstallmentsAsync(debtId, bySettlement: false, cancellationToken);
             foreach (var row in linked)
             {
-                // A payment also carries a creation reference, so only the debt's own disbursement may be deleted.
-                if (row.DebtLinkKind == DebtLinkKind.Disbursement && row.DebtCreationRef == debtId) row.SoftDelete();
+                if (IsOwnDisbursement(row, debtId)) row.SoftDelete();
                 Unlink(row);
             }
 
@@ -201,6 +203,10 @@ public class DebtIntegrationService(
     private static bool IsHeldElsewhere(Transaction row, Guid debtId, Guid linkId, DebtLinkKind kind) =>
         row.DebtLinkId != null && (row.DebtLinkId != linkId || row.DebtId != debtId || row.DebtLinkKind != kind);
 
+    // A payment also carries a creation reference, so only the debt's own disbursement may be deleted.
+    private static bool IsOwnDisbursement(Transaction row, Guid debtId) =>
+        row.DebtLinkKind == DebtLinkKind.Disbursement && row.DebtCreationRef == debtId;
+
     // Only what the mode uses is loaded: the account of a new transaction, or an existing transaction with its account.
     private async Task<(Account? Account, Transaction? Existing, DebtIntegrationResult<T>? Missing)> LoadSourceAsync<T>(
         string? mode, Guid? accountId, Guid? transactionId, CancellationToken cancellationToken)
@@ -215,6 +221,8 @@ public class DebtIntegrationService(
         }
 
         var sourceAccountId = creates ? accountId : existing?.AccountId;
+        // Only a new transaction takes the account lock, and takes it before the account is read.
+        if (creates) await writeGuard.LockAccountsAsync([accountId], cancellationToken);
         var account = sourceAccountId == null
             ? null
             : await Accounts.GetNoTrackingEntities().SingleOrDefaultAsync(a => a.Id == sourceAccountId, cancellationToken);
@@ -229,7 +237,7 @@ public class DebtIntegrationService(
     {
         if (!string.Equals(account?.Currency, DebtCurrency, StringComparison.OrdinalIgnoreCase))
             return (null, DebtIntegrationResult<T>.Failure(Outcome.InvalidRequest, CoreFinanceErrorCodes.DebtAccountNotVnd, CoreFinanceMessages.DebtAccountNotVnd));
-        if (existing == null) return (await CreateAsync(movement, account!.Id, cancellationToken), null);
+        if (existing == null) return (await CreateAsync(movement, account!, cancellationToken), null);
 
         var (amount, otherSide) = movement.Spends
             ? (existing.SpentAmount, existing.RevenueAmount)
@@ -248,12 +256,12 @@ public class DebtIntegrationService(
         return (existing, null);
     }
 
-    private async Task<Transaction> CreateAsync(DebtMovement movement, Guid accountId, CancellationToken cancellationToken)
+    private async Task<Transaction> CreateAsync(DebtMovement movement, Account account, CancellationToken cancellationToken)
     {
         DebtIntegrationValues.TryParseDate(movement.Date, out var date);
         var createRequest = new TransactionCreateRequest
         {
-            AccountId = accountId,
+            AccountId = account.Id,
             TransactionDate = date,
             SpentAmount = movement.Spends ? movement.Amount : 0,
             RevenueAmount = movement.Spends ? 0 : movement.Amount,
@@ -262,10 +270,12 @@ public class DebtIntegrationService(
             Description = movement.DebtName
         };
         transactionValidator.ValidateAndThrow(createRequest);
+        TransactionWriteGuard.EnsureNotBeforeInitDate(account, date);
 
         var row = mapper.Map<Transaction>(createRequest);
         Link(row, movement);
         row.DebtCreationRef = movement.LinkId;
+        row.No = await writeGuard.NextNoAsync(account.Id, date, cancellationToken);
         await Transactions.CreateAsync(row, cancellationToken);
         return row;
     }
