@@ -186,4 +186,34 @@ public static class CoreFinanceErrorCodes
     ///     (VI) Yêu cầu tính lại số dư khi việc tính lại đang tắt; không đổi gì.
     /// </summary>
     public const string BalanceRecalculationDisabled = "balance_recalculation_disabled";
+    /// <summary>
+    ///     (EN) A write would change the locked region of an account.<br />
+    ///     (VI) Thao tác ghi sẽ làm thay đổi đoạn đã khóa của account.
+    /// </summary>
+    public const string TransactionBalanceLocked = "transaction_balance_locked";
+    /// <summary>
+    ///     (EN) An account with locked transactions rejects a change of its start balance or date and its deletion.<br />
+    ///     (VI) Account còn giao dịch đã khóa từ chối đổi số dư hay ngày khởi tạo và từ chối bị xóa.
+    /// </summary>
+    public const string AccountHasLockedTransactions = "account_has_locked_transactions";
+    /// <summary>
+    ///     (EN) A statement balance differs from the calculated balance in the region to lock.<br />
+    ///     (VI) Số dư sao kê lệch số dư trong đoạn cần khóa.
+    /// </summary>
+    public const string BalanceLockMismatch = "balance_lock_mismatch";
+    /// <summary>
+    ///     (EN) The region to lock has a missing balance, or its recalculation is pending or failed.<br />
+    ///     (VI) Đoạn cần khóa có số dư trống, hoặc đang chờ tính lại hay tính lỗi.
+    /// </summary>
+    public const string BalanceLockPending = "balance_lock_pending";
+    /// <summary>
+    ///     (EN) The target of a lock changed after the client read it.<br />
+    ///     (VI) Giao dịch đích của thao tác khóa đã đổi sau khi client đọc.
+    /// </summary>
+    public const string BalanceLockTargetChanged = "balance_lock_target_changed";
+    /// <summary>
+    ///     (EN) The lock target is before the marker, or the new marker of an unlock is not a locked transaction.<br />
+    ///     (VI) Đích khóa đứng trước mốc, hoặc mốc mới khi mở khóa không phải giao dịch đang khóa.
+    /// </summary>
+    public const string BalanceLockInvalidTarget = "balance_lock_invalid_target";
 }

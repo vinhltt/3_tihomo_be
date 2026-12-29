@@ -21,7 +21,7 @@ public class AccountBalanceRepository(CoreFinanceDbContext context, ICurrentUser
         ), updated AS (
           UPDATE transactions t SET balance = r.balance FROM running r
           WHERE t.id = r.id AND (@from::timestamp IS NULL OR t.transaction_date >= @from)
-            AND t.balance IS DISTINCT FROM r.balance
+            AND t.balance IS DISTINCT FROM r.balance AND NOT t.is_balance_locked
         )
         UPDATE accounts a SET current_balance = a.initial_balance + COALESCE((
           SELECT SUM(t.revenue_amount - t.spent_amount) FROM transactions t
