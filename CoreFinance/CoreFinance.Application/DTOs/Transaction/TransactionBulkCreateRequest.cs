@@ -23,6 +23,12 @@ public class TransactionBulkCreateRequest
     public List<TransactionCreateRequest?> Items { get; set; } = [];
 
     /// <summary>
+    ///     (EN) The key of the Idempotency-Key header that makes a resend safe; null when the header was not sent.<br />
+    ///     (VI) Key của header Idempotency-Key để gửi lại an toàn; null khi không gửi header.
+    /// </summary>
+    public string? IdempotencyKey { get; set; }
+
+    /// <summary>
     ///     (EN) Values the caller could not read, named like "Items[3].RevenueAmount", or "Items[3]" for a whole row. They
     ///     are reported together with the validation errors, and such a field reports only this one.<br />
     ///     (VI) Các giá trị bên gọi không đọc được, đặt tên dạng "Items[3].RevenueAmount", hoặc "Items[3]" cho cả dòng.

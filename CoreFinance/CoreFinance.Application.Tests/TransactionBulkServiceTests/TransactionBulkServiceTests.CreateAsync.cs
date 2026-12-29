@@ -7,12 +7,16 @@ using CoreFinance.Application.Tests.Helpers;
 using CoreFinance.Application.Validators;
 using CoreFinance.Domain.BaseRepositories;
 using CoreFinance.Domain.Entities;
+using CoreFinance.Domain.Enums;
 using CoreFinance.Domain.UnitOfWorks;
 using FluentAssertions;
+using FluentValidation;
 using FluentValidation.Results;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Storage;
 using MockQueryable;
 using Moq;
+using Npgsql;
 using ValidationException = FluentValidation.ValidationException;
 
 namespace CoreFinance.Application.Tests.TransactionBulkServiceTests;
@@ -190,6 +194,274 @@ public partial class TransactionBulkServiceTests
         harness.Steps.Should().BeEmpty();
     }
 
+    // ------------------------------------------------------------------ idempotency key
+
+    /// <summary>
+    ///     (EN) A new key is looked up after the owned account and recorded after the mark, in the same transaction,
+    ///     with
+    ///     source Api, the account, a hex SHA-256 and the ids; records of another key or source do not count.<br />
+    ///     (VI) Key mới được tra sau khi có account của owner và được ghi sau dấu, trong cùng transaction, với nguồn
+    ///     Api,
+    ///     account, SHA-256 dạng hex và các id; bản ghi của key khác hoặc nguồn khác không được tính.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_ShouldLookUpThenRecordTheKey_WhenKeyIsNew()
+    {
+        // Arrange
+        var harness = new Harness();
+        harness.Records.Add(new IdempotencyRecord { Source = IdempotencySource.Message, IdempotencyKey = Key });
+        harness.Records.Add(new IdempotencyRecord { Source = IdempotencySource.Api, IdempotencyKey = "other" });
+
+        // Act
+        var response = await harness.Service(_mapper)
+            .CreateAsync(harness.KeyedBatch(Row(new DateTime(2026, 3, 10, 9, 0, 0))));
+
+        // Assert
+        harness.Steps.Should().Equal("begin", "lock", "account", "key", "no", "create", "mark", "record", "commit");
+        var record = harness.Records.Should().HaveCount(3).And.Subject.Last();
+        record.Source.Should().Be(IdempotencySource.Api);
+        record.IdempotencyKey.Should().Be(Key);
+        record.AccountId.Should().Be(harness.AccountId);
+        record.RequestHash.Should().MatchRegex("^[0-9a-fA-F]{64}$");
+        record.TransactionIds.Should().Equal(response.Ids);
+    }
+
+    /// <summary>
+    ///     (EN) A found key with the same content returns the stored ids without checking rows or InitDate again and
+    ///     without writing.<br />
+    ///     (VI) Key đã có và cùng nội dung thì trả id đã lưu, không kiểm lại dòng hay InitDate và không ghi gì.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_ShouldReturnStoredIdsWithoutCheckingOrWriting_WhenKeyAndContentMatch()
+    {
+        // Arrange
+        var harness = new Harness();
+        var date = new DateTime(2026, 3, 10, 9, 0, 0);
+        var first = await harness.Service(_mapper).CreateAsync(harness.KeyedBatch(Row(date), Row(date, "second")));
+        harness.InitDate = new DateOnly(2026, 6, 1);
+        var rowValidator = new Mock<IValidator<TransactionCreateRequest>>(MockBehavior.Strict);
+        harness.RowValidator = rowValidator.Object;
+        harness.Steps.Clear();
+
+        // Act
+        var again = await harness.Service(_mapper).CreateAsync(harness.KeyedBatch(Row(date), Row(date, "second")));
+
+        // Assert
+        again.Ids.Should().Equal(first.Ids);
+        harness.Steps.Where(step => step != "commit" && step != "rollback").Should()
+            .Equal("begin", "lock", "account", "key");
+        harness.Created.Should().HaveCount(2);
+        harness.Records.Should().ContainSingle();
+    }
+
+    /// <summary>
+    ///     (EN) The No and UserId of a row, an explicit batch account and a UTC or unspecified kind of the same date
+    ///     do not
+    ///     change the content.<br />
+    ///     (VI) No và UserId của dòng, account của lô ghi rõ và ngày cùng giá trị dạng UTC hay không xác định không làm
+    ///     đổi nội dung.
+    /// </summary>
+    [Theory]
+    [InlineData("no")]
+    [InlineData("userId")]
+    [InlineData("batch account on the row")]
+    [InlineData("utc date")]
+    public async Task CreateAsync_ShouldReturnStoredIds_WhenOnlyIgnoredOrEquivalentValuesDiffer(string change)
+    {
+        // Arrange
+        var harness = new Harness();
+        var date = new DateTime(2026, 3, 10, 9, 0, 0);
+        var first = await harness.Service(_mapper).CreateAsync(harness.KeyedBatch(Row(date)));
+        var row = Row(date);
+        switch (change)
+        {
+            case "no": row.No = 999; break;
+            case "userId": row.UserId = Guid.CreateVersion7(); break;
+            case "batch account on the row": row.AccountId = harness.AccountId; break;
+            default: row.TransactionDate = DateTime.SpecifyKind(date, DateTimeKind.Utc); break;
+        }
+
+        // Act
+        var again = await harness.Service(_mapper).CreateAsync(harness.KeyedBatch(row));
+
+        // Assert
+        again.Ids.Should().Equal(first.Ids);
+        harness.Created.Should().ContainSingle();
+    }
+
+    /// <summary>
+    ///     (EN) A found key with other content throws the reused key error before any row check and writes nothing.<br
+    ///     />
+    ///     (VI) Key đã có nhưng nội dung khác thì ném lỗi key đã dùng trước khi kiểm dòng nào và không ghi gì.
+    /// </summary>
+    [Theory]
+    [InlineData("amount")]
+    [InlineData("invalid amount")]
+    [InlineData("description")]
+    [InlineData("date")]
+    [InlineData("optional field added")]
+    [InlineData("row order")]
+    [InlineData("row added")]
+    [InlineData("row of another account")]
+    public async Task CreateAsync_ShouldThrowKeyReused_WhenContentDiffers(string change)
+    {
+        // Arrange
+        var harness = new Harness();
+        var date = new DateTime(2026, 3, 10, 9, 0, 0);
+        await harness.Service(_mapper).CreateAsync(harness.KeyedBatch(Row(date, "one"), Row(date, "two")));
+        var one = Row(date, "one");
+        var two = Row(date, "two");
+        List<TransactionCreateRequest?> rows = [one, two];
+        switch (change)
+        {
+            case "amount": one.SpentAmount = 11; break;
+            case "invalid amount": one.SpentAmount = -1; break;
+            case "description": one.Description = "ONE"; break;
+            case "date": one.TransactionDate = date.AddSeconds(1); break;
+            case "optional field added": one.Note = "added"; break;
+            case "row order": rows = [two, one]; break;
+            case "row added": rows.Add(Row(date, "three")); break;
+            default: one.AccountId = Guid.CreateVersion7(); break;
+        }
+
+        // Act
+        var act = () => harness.Service(_mapper).CreateAsync(harness.KeyedBatch([.. rows]));
+
+        // Assert
+        await act.Should().ThrowAsync<IdempotencyKeyReusedException>();
+        harness.Created.Should().HaveCount(2);
+        harness.CreatedMarks.Should().ContainSingle();
+        harness.Records.Should().ContainSingle();
+    }
+
+    /// <summary>
+    ///     (EN) A request with a value that could not be read is other content for a found key, even when its parsed
+    ///     rows
+    ///     equal the recorded ones.<br />
+    ///     (VI) Yêu cầu có giá trị không đọc được là nội dung khác với key đã có, kể cả khi các dòng đọc được giống hệt
+    ///     bản đã ghi.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_ShouldThrowKeyReused_WhenKeyIsFoundAndAValueCouldNotBeRead()
+    {
+        // Arrange
+        var harness = new Harness();
+        var date = new DateTime(2026, 3, 10, 9, 0, 0);
+        await harness.Service(_mapper).CreateAsync(harness.KeyedBatch(Row(date)));
+        var request = harness.KeyedBatch(Row(date));
+        request.ReadErrors = [new ValidationFailure("Items[0].Note", "unreadable note")];
+
+        // Act
+        var act = () => harness.Service(_mapper).CreateAsync(request);
+
+        // Assert
+        await act.Should().ThrowAsync<IdempotencyKeyReusedException>();
+        harness.Created.Should().ContainSingle();
+    }
+
+    /// <summary>
+    ///     (EN) A refused batch records no key and is rolled back.<br />
+    ///     (VI) Lô bị từ chối không ghi key và được rollback.
+    /// </summary>
+    [Theory]
+    [InlineData("invalid row")]
+    [InlineData("before InitDate")]
+    [InlineData("unowned account")]
+    public async Task CreateAsync_ShouldRecordNoKey_WhenBatchIsRefused(string reason)
+    {
+        // Arrange
+        var harness = new Harness(initDate: new DateOnly(2026, 3, 1));
+        var row = Row(reason == "before InitDate" ? new DateTime(2026, 2, 1) : new DateTime(2026, 3, 10));
+        if (reason == "invalid row") row.SpentAmount = -1;
+        var request = harness.KeyedBatch(row);
+        if (reason == "unowned account") request.AccountId = Guid.CreateVersion7();
+
+        // Act
+        var act = () => harness.Service(_mapper).CreateAsync(request);
+
+        // Assert
+        await act.Should().ThrowAsync<Exception>();
+        harness.Records.Should().BeEmpty();
+        harness.VerifyNothingWritten();
+    }
+
+    /// <summary>
+    ///     (EN) A key of the wrong length is refused together with a wrong batch size, before a transaction, a lock or
+    ///     a
+    ///     read.<br />
+    ///     (VI) Key sai độ dài bị từ chối cùng với kích thước lô sai, trước khi mở transaction, lấy khóa hay đọc dữ
+    ///     liệu.
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(201)]
+    public async Task CreateAsync_ShouldRefuseBeforeAnyLock_WhenKeyLengthIsOutOfLimits(int length)
+    {
+        // Arrange
+        var harness = new Harness();
+        var request = harness.Batch();
+        request.IdempotencyKey = new string('k', length);
+
+        // Act
+        var act = () => harness.Service(_mapper).CreateAsync(request);
+
+        // Assert
+        (await act.Should().ThrowAsync<ValidationException>()).Which.Errors.Select(error => error.PropertyName)
+            .Should().BeEquivalentTo(nameof(TransactionBulkCreateRequest.Items), "Idempotency-Key");
+        harness.Steps.Should().BeEmpty();
+    }
+
+    /// <summary>
+    ///     (EN) A record rejected by the unique index of owner, source and key rolls back and becomes the reused key
+    ///     error.<br />
+    ///     (VI) Bản ghi bị unique index theo owner, nguồn và key từ chối thì rollback và thành lỗi key đã dùng.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_ShouldThrowKeyReusedAndRollBack_WhenTheKeyIndexRejectsTheRecord()
+    {
+        // Arrange
+        var harness = new Harness
+        {
+            RecordFailure = SaveFailure(PostgresErrorCodes.UniqueViolation, "ux_idempotency_records_user_source_key")
+        };
+
+        // Act
+        var act = () => harness.Service(_mapper)
+            .CreateAsync(harness.KeyedBatch(Row(new DateTime(2026, 3, 10))));
+
+        // Assert
+        await act.Should().ThrowAsync<IdempotencyKeyReusedException>();
+        harness.Steps.Should().EndWith("rollback").And.NotContain("commit");
+    }
+
+    /// <summary>
+    ///     (EN) Another database failure on the record is not turned into the reused key error.<br />
+    ///     (VI) Lỗi database khác khi ghi bản ghi không bị đổi thành lỗi key đã dùng.
+    /// </summary>
+    [Theory]
+    [InlineData(PostgresErrorCodes.UniqueViolation, "pk_idempotency_records")]
+    [InlineData(PostgresErrorCodes.ForeignKeyViolation, "ux_idempotency_records_user_source_key")]
+    public async Task CreateAsync_ShouldPropagateTheSaveFailure_WhenItIsNotTheKeyIndex(string sqlState,
+        string constraint)
+    {
+        // Arrange
+        var failure = SaveFailure(sqlState, constraint);
+        var harness = new Harness { RecordFailure = failure };
+
+        // Act
+        var act = () => harness.Service(_mapper)
+            .CreateAsync(harness.KeyedBatch(Row(new DateTime(2026, 3, 10))));
+
+        // Assert
+        (await act.Should().ThrowAsync<DbUpdateException>()).Which.Should().BeSameAs(failure);
+        harness.Steps.Should().EndWith("rollback").And.NotContain("commit");
+    }
+
+    private const string Key = "01950000-0000-7000-8000-000000000001";
+
+    private static DbUpdateException SaveFailure(string sqlState, string constraint) => new("The save failed.",
+        new PostgresException("Write rejected", "ERROR", "ERROR", sqlState, constraintName: constraint));
+
     private static TransactionCreateRequest Row(DateTime date, string description = "row") =>
         new() { TransactionDate = date, SpentAmount = 10, Description = description };
 
@@ -202,12 +474,28 @@ public partial class TransactionBulkServiceTests
 
         public Harness(DateOnly? initDate = null)
         {
+            InitDate = initDate;
+            var records = new Mock<IBaseRepository<IdempotencyRecord, Guid>>();
+            records.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<IdempotencyRecord, object>>[]>()))
+                .Returns(() =>
+                {
+                    Steps.Add("key");
+                    return Records.ToList().BuildMock();
+                });
+            records.Setup(r => r.CreateAsync(It.IsAny<IdempotencyRecord>(), It.IsAny<CancellationToken>()))
+                .Returns((IdempotencyRecord record, CancellationToken _) =>
+                {
+                    Steps.Add("record");
+                    if (RecordFailure is { } failure) return Task.FromException<int>(failure);
+                    Records.Add(record);
+                    return Task.FromResult(1);
+                });
             var accounts = new Mock<IBaseRepository<Account, Guid>>();
             accounts.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<Account, object>>[]>()))
                 .Returns(() =>
                 {
                     Steps.Add("account");
-                    return new List<Account> { new() { Id = AccountId, InitDate = initDate } }.BuildMock();
+                    return new List<Account> { new() { Id = AccountId, InitDate = InitDate } }.BuildMock();
                 });
             Transactions.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<Transaction, object>>[]>()))
                 .Returns(() =>
@@ -233,6 +521,7 @@ public partial class TransactionBulkServiceTests
                     CreatedMarks.Add(mark);
                 })
                 .ReturnsAsync(1);
+            _unitOfWork.Setup(u => u.Repository<IdempotencyRecord, Guid>()).Returns(records.Object);
             _unitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(accounts.Object);
             _unitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(Transactions.Object);
             _unitOfWork.Setup(u => u.Repository<AccountBalanceState, Guid>()).Returns(marks.Object);
@@ -246,6 +535,9 @@ public partial class TransactionBulkServiceTests
             _transaction.Setup(t => t.CommitAsync(It.IsAny<CancellationToken>()))
                 .Callback(() => Steps.Add("commit"))
                 .Returns(Task.CompletedTask);
+            _transaction.Setup(t => t.RollbackAsync(It.IsAny<CancellationToken>()))
+                .Callback(() => Steps.Add("rollback"))
+                .Returns(Task.CompletedTask);
         }
 
         public Guid AccountId { get; } = Guid.CreateVersion7();
@@ -253,13 +545,22 @@ public partial class TransactionBulkServiceTests
         public List<string> Steps { get; } = [];
         public List<Transaction> Created { get; } = [];
         public List<AccountBalanceState> CreatedMarks { get; } = [];
+        public List<IdempotencyRecord> Records { get; } = [];
+        public Exception? RecordFailure { get; init; }
+        public DateOnly? InitDate { get; set; }
+
+        public IValidator<TransactionCreateRequest> RowValidator { get; set; } =
+            new CreateTransactionRequestValidator();
 
         public TransactionBulkService Service(IMapper mapper) => new(mapper, _unitOfWork.Object,
-            new TransactionBulkCreateRequestValidator(), new CreateTransactionRequestValidator(),
+            new TransactionBulkCreateRequestValidator(), RowValidator,
             new TransactionWriteGuard(_unitOfWork.Object, TimeProvider.System));
 
         public TransactionBulkCreateRequest Batch(params TransactionCreateRequest?[] rows) =>
             new() { AccountId = AccountId, Items = [.. rows] };
+
+        public TransactionBulkCreateRequest KeyedBatch(params TransactionCreateRequest?[] rows) =>
+            new() { AccountId = AccountId, Items = [.. rows], IdempotencyKey = Key };
 
         public void Existing(DateTime date, double no) =>
             _existing.Add(new Transaction { AccountId = AccountId, TransactionDate = date, No = no });

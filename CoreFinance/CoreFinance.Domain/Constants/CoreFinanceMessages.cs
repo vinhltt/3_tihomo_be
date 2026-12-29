@@ -359,6 +359,26 @@ public static class CoreFinanceMessages
     /// </summary>
     public const string TransactionBulkSizeInvalid = "A batch must hold 1 to 500 items / Một lô phải có từ 1 đến 500 phần tử";
     /// <summary>
+    ///     (EN) The optional request header that makes a resend safe; also the key of its validation error.<br />
+    ///     (VI) Header tùy chọn của request để gửi lại an toàn; cũng là key của lỗi kiểm dữ liệu của nó.
+    /// </summary>
+    public const string IdempotencyKeyHeader = "Idempotency-Key";
+    /// <summary>
+    ///     (EN) Longest accepted Idempotency-Key.<br />
+    ///     (VI) Độ dài tối đa được nhận của Idempotency-Key.
+    /// </summary>
+    public const int MaxIdempotencyKeyLength = 200;
+    /// <summary>
+    ///     (EN) The Idempotency-Key header was sent empty, blank or longer than <see cref="MaxIdempotencyKeyLength" />.<br />
+    ///     (VI) Header Idempotency-Key được gửi rỗng, chỉ có khoảng trắng hoặc dài hơn <see cref="MaxIdempotencyKeyLength" />.
+    /// </summary>
+    public const string IdempotencyKeyInvalid = "Idempotency-Key must hold 1 to 200 characters / Idempotency-Key phải dài từ 1 đến 200 ký tự";
+    /// <summary>
+    ///     (EN) The Idempotency-Key already belongs to another account or other content; nothing was written.<br />
+    ///     (VI) Idempotency-Key đã thuộc về account khác hoặc nội dung khác; không ghi gì.
+    /// </summary>
+    public const string IdempotencyKeyReused = "The Idempotency-Key was already used for another request / Idempotency-Key đã được dùng cho một yêu cầu khác";
+    /// <summary>
     ///     (EN) A row of a batch is null or not an object.<br />
     ///     (VI) Một dòng của lô là null hoặc không phải đối tượng.
     /// </summary>

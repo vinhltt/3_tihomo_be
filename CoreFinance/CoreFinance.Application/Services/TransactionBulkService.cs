@@ -1,3 +1,6 @@
+using System.Security.Cryptography;
+using System.Text.Json;
+using System.Text.Json.Serialization;
 using AutoMapper;
 using CoreFinance.Application.DTOs.Transaction;
 using CoreFinance.Application.Exceptions;
@@ -5,9 +8,12 @@ using CoreFinance.Application.Interfaces;
 using CoreFinance.Application.Utilities;
 using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
+using CoreFinance.Domain.Enums;
 using CoreFinance.Domain.UnitOfWorks;
 using FluentValidation;
 using FluentValidation.Results;
+using Microsoft.EntityFrameworkCore;
+using Npgsql;
 
 namespace CoreFinance.Application.Services;
 
@@ -19,6 +25,13 @@ public class TransactionBulkService(
     IValidator<TransactionCreateRequest> rowValidator,
     TransactionWriteGuard writeGuard) : ITransactionBulkService
 {
+    private const string IdempotencyKeyIndex = "ux_idempotency_records_user_source_key";
+
+    // Own options: a change of the API options must not change stored hashes. Leaving nulls out keeps the hash of a
+    // stored batch when an optional field is added later.
+    private static readonly JsonSerializerOptions HashOptions = new()
+        { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+
     /// <inheritdoc />
     public async Task<TransactionBulkCreateResponse> CreateAsync(TransactionBulkCreateRequest request)
     {
@@ -30,6 +43,13 @@ public class TransactionBulkService(
             var response = await CreateUnderAccountLockAsync(request);
             await transaction.CommitAsync();
             return response;
+        }
+        // Two sends of one key to different accounts share no lock: only the unique index stops the second record.
+        catch (DbUpdateException exception) when (exception.InnerException is PostgresException
+               { SqlState: PostgresErrorCodes.UniqueViolation, ConstraintName: IdempotencyKeyIndex })
+        {
+            await transaction.RollbackAsync();
+            throw new IdempotencyKeyReusedException();
         }
         catch
         {
@@ -47,6 +67,24 @@ public class TransactionBulkService(
                       ?? throw new ValidationException([
                           new ValidationFailure(nameof(request.AccountId), CoreFinanceMessages.AccountNotFound)
                       ]);
+        Normalize(request);
+        string? requestHash = null;
+        if (request.IdempotencyKey is { } key)
+        {
+            requestHash = HashOf(request);
+            var record = await unitOfWork.Repository<IdempotencyRecord, Guid>().GetNoTrackingEntities()
+                .SingleOrDefaultAsync(candidate =>
+                    candidate.Source == IdempotencySource.Api && candidate.IdempotencyKey == key);
+            if (record != null)
+            {
+                // A value that could not be read left its field empty, so the hash alone could match by mistake.
+                if (record.AccountId != accountId || record.RequestHash != requestHash || request.ReadErrors.Count > 0)
+                    throw new IdempotencyKeyReusedException();
+                return new TransactionBulkCreateResponse { Ids = [.. record.TransactionIds] };
+            }
+        }
+
+        // Checks against the state of the account come after the key lookup: a resend must not run them again.
         var rows = ValidateRows(request);
         EnsureNotBeforeInitDate(account, rows);
 
@@ -58,15 +96,42 @@ public class TransactionBulkService(
             if (!nextNumbers.TryGetValue(day, out var number))
                 number = await writeGuard.NextNoAsync(accountId, entity.TransactionDate);
             entity.No = number;
-            entity.UserId = null; // The repository sets the owner.
             nextNumbers[day] = number + 1;
         }
 
         await unitOfWork.Repository<Transaction, Guid>().CreateAsync(entities);
         await writeGuard.MarkForRecalculationAsync(accountId, entities.Min(entity => entity.TransactionDate));
 
-        return new TransactionBulkCreateResponse { Ids = entities.Select(entity => entity.Id).ToList() };
+        var ids = entities.Select(entity => entity.Id).ToList();
+        if (request.IdempotencyKey != null)
+            await unitOfWork.Repository<IdempotencyRecord, Guid>().CreateAsync(new IdempotencyRecord
+            {
+                Source = IdempotencySource.Api,
+                IdempotencyKey = request.IdempotencyKey,
+                AccountId = accountId,
+                RequestHash = requestHash!,
+                TransactionIds = [.. ids]
+            });
+
+        return new TransactionBulkCreateResponse { Ids = ids };
     }
+
+    // Values that are ignored or read the same way must not change the content: an empty account of a row is the account
+    // of the batch, the server sets UserId (from the token) and No, and a date is stored without its kind.
+    private static void Normalize(TransactionBulkCreateRequest request)
+    {
+        foreach (var row in request.Items.OfType<TransactionCreateRequest>())
+        {
+            if (row.AccountId == Guid.Empty) row.AccountId = request.AccountId;
+            row.UserId = null;
+            row.No = null;
+            row.TransactionDate = DateTime.SpecifyKind(row.TransactionDate, DateTimeKind.Unspecified);
+        }
+    }
+
+    // SHA-256 of the account and the normalized rows in their order, as 64 hex characters.
+    private static string HashOf(TransactionBulkCreateRequest request) => Convert.ToHexStringLower(SHA256.HashData(
+        JsonSerializer.SerializeToUtf8Bytes(new { request.AccountId, request.Items }, HashOptions)));
 
     // Every row error of the batch in one exception; a value that could not be read reports only that.
     private List<TransactionCreateRequest> ValidateRows(TransactionBulkCreateRequest request)
@@ -84,7 +149,6 @@ public class TransactionBulkService(
                 continue;
             }
 
-            if (row.AccountId == Guid.Empty) row.AccountId = request.AccountId;
             foreach (var failure in rowValidator.Validate(row).Errors)
                 Add($"{path}.{failure.PropertyName}", failure.ErrorMessage);
             if (row.AccountId != request.AccountId)
