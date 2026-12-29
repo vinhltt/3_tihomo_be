@@ -31,6 +31,10 @@ public sealed class TransactionWriteExceptionFilter : ExceptionFilterAttribute
 
     private static ObjectResult? Map(Exception exception) => exception switch
     {
+        TransactionBeforeInitDateException { RowIndexes: { } rowIndexes } => new ObjectResult(new
+        {
+            code = CoreFinanceErrorCodes.TransactionBeforeInitDate, message = exception.Message, rowIndexes
+        }) { StatusCode = StatusCodes.Status409Conflict },
         TransactionBeforeInitDateException => Error(StatusCodes.Status409Conflict,
             CoreFinanceErrorCodes.TransactionBeforeInitDate, exception.Message),
         BalanceRecalculationDisabledException => Error(StatusCodes.Status409Conflict,

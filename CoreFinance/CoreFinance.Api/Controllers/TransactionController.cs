@@ -1,6 +1,8 @@
+using System.Text.Json;
 using CoreFinance.Api.Constants;
 using CoreFinance.Api.Controllers.Base;
 using CoreFinance.Api.Infrastructures.Filters;
+using CoreFinance.Api.Infrastructures.Json;
 using CoreFinance.Api.Middleware;
 using CoreFinance.Application.DTOs.Transaction;
 using CoreFinance.Application.Exceptions;
@@ -12,6 +14,7 @@ using FluentValidation;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.Options;
 using Shared.Contracts.Exceptions;
 using Shared.EntityFramework.BaseEfModels;
 
@@ -27,7 +30,9 @@ namespace CoreFinance.Api.Controllers;
 [TransactionWriteExceptionFilter]
 public class TransactionController(
     ILogger<TransactionController> logger,
-    ITransactionService transactionService)
+    ITransactionService transactionService,
+    ITransactionBulkService transactionBulkService,
+    IOptions<JsonOptions> jsonOptions)
     : CrudController<Transaction, TransactionCreateRequest,
         TransactionUpdateRequest, TransactionViewModel, Guid>(logger,
         transactionService)
@@ -38,6 +43,39 @@ public class TransactionController(
     {
         var result = await transactionService.GetPagingAsync(request);
         return Ok(result);
+    }
+
+    /// <summary>
+    ///     (EN) Creates up to 500 transactions of one account as a whole and answers their ids in row order. Rows are
+    ///     sorted by time first: rows of the same day with different times sort by time before row order, which only
+    ///     decides between rows of the same instant.<br />
+    ///     (VI) Tạo trọn gói tối đa 500 giao dịch của một account và trả id theo thứ tự dòng. Giao dịch được xếp theo thời
+    ///     điểm trước: các dòng cùng ngày nhưng khác giờ xếp theo giờ trước, thứ tự dòng chỉ phân định các dòng cùng thời
+    ///     điểm.
+    /// </summary>
+    /// <param name="body">(EN) The account and the rows.<br />(VI) Account và các dòng.</param>
+    /// <returns>
+    ///     (EN) 200 with the ids; 400 with errors keyed by JSON name such as items[3].revenueAmount; 409 {code,message}
+    ///     when the account is busy, or with rowIndexes when rows are before InitDate.<br />
+    ///     (VI) 200 kèm id; 400 kèm lỗi theo tên JSON như items[3].revenueAmount; 409 {code,message} khi account đang bận,
+    ///     hoặc kèm rowIndexes khi có dòng trước InitDate.
+    /// </returns>
+    [HttpPost("bulk")]
+    public async Task<ActionResult> CreateBulkAsync([FromBody] TransactionBulkCreateBody body)
+    {
+        try
+        {
+            return Ok(await transactionBulkService.CreateAsync(body.ToRequest(jsonOptions.Value.JsonSerializerOptions)));
+        }
+        catch (ValidationException validationException)
+        {
+            // Not ModelState, which stops at 200 errors: a batch has up to 500 rows.
+            var errors = validationException.Errors
+                .GroupBy(error => string.Join('.',
+                    error.PropertyName.Split('.').Select(JsonNamingPolicy.CamelCase.ConvertName)))
+                .ToDictionary(group => group.Key, group => group.Select(error => error.ErrorMessage).ToArray());
+            return ValidationProblem(new ValidationProblemDetails(errors));
+        }
     }
 
     /// <inheritdoc />

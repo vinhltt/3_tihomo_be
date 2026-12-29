@@ -108,6 +108,126 @@ public class CreateTransactionRequestValidatorTests
             .OnlyContain(error => error.PropertyName == nameof(request.BalanceBank));
     }
 
+    private const decimal MaxStored = 9999999999999999.99m;
+    private const decimal JustOverStored = 9999999999999999.995m;
+
+    public static TheoryData<string, int> TextColumnLengths => new()
+    {
+        { nameof(TransactionCreateRequest.Description), 500 },
+        { nameof(TransactionCreateRequest.TransactionCode), 50 },
+        { nameof(TransactionCreateRequest.CategorySummary), 200 },
+        { nameof(TransactionCreateRequest.Note), 1000 },
+        { nameof(TransactionCreateRequest.ImportFrom), 100 },
+        { nameof(TransactionCreateRequest.Group), 100 }
+    };
+
+    public static TheoryData<string, decimal> StorableNumbers => new()
+    {
+        { nameof(TransactionCreateRequest.RevenueAmount), MaxStored },
+        { nameof(TransactionCreateRequest.SpentAmount), MaxStored },
+        { nameof(TransactionCreateRequest.AvailableLimit), MaxStored },
+        { nameof(TransactionCreateRequest.AvailableLimit), -MaxStored },
+        { nameof(TransactionCreateRequest.AvailableLimitCompare), MaxStored },
+        { nameof(TransactionCreateRequest.AvailableLimitCompare), -MaxStored },
+        { nameof(TransactionCreateRequest.IncreaseCreditLimit), MaxStored },
+        { nameof(TransactionCreateRequest.IncreaseCreditLimit), -MaxStored },
+        { nameof(TransactionCreateRequest.UsedPercent), 999.99m },
+        { nameof(TransactionCreateRequest.UsedPercent), -999.99m }
+    };
+
+    public static TheoryData<string, decimal> UnstorableNumbers => new()
+    {
+        { nameof(TransactionCreateRequest.RevenueAmount), JustOverStored },
+        { nameof(TransactionCreateRequest.SpentAmount), JustOverStored },
+        { nameof(TransactionCreateRequest.AvailableLimit), JustOverStored },
+        { nameof(TransactionCreateRequest.AvailableLimit), -JustOverStored },
+        { nameof(TransactionCreateRequest.AvailableLimitCompare), JustOverStored },
+        { nameof(TransactionCreateRequest.AvailableLimitCompare), -JustOverStored },
+        { nameof(TransactionCreateRequest.IncreaseCreditLimit), JustOverStored },
+        { nameof(TransactionCreateRequest.IncreaseCreditLimit), -JustOverStored },
+        { nameof(TransactionCreateRequest.UsedPercent), 999.995m },
+        { nameof(TransactionCreateRequest.UsedPercent), -999.995m }
+    };
+
+    /// <summary>
+    /// A text as long as its column passes (EN)<br />
+    /// Chuỗi dài bằng cột được chấp nhận (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TextColumnLengths))]
+    public void Validator_Should_Accept_Text_At_The_Column_Length(string property, int length)
+    {
+        // Arrange
+        var request = With(property, new string('x', length));
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
+    /// <summary>
+    /// A text one character longer than its column is the only error (EN)<br />
+    /// Chuỗi dài hơn cột một ký tự là lỗi duy nhất (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(TextColumnLengths))]
+    public void Validator_Should_Reject_Text_Longer_Than_The_Column(string property, int length)
+    {
+        // Arrange
+        var request = With(property, new string('x', length + 1));
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().ContainSingle().Which.PropertyName.Should().Be(property);
+    }
+
+    /// <summary>
+    /// Both ends of the decimal columns pass; revenue and spent amounts have only the upper end here (EN)<br />
+    /// Hai đầu miền của cột decimal được chấp nhận; số thu và số chi ở đây chỉ có đầu trên (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(StorableNumbers))]
+    public void Validator_Should_Accept_Numbers_At_The_Column_Limit(string property, decimal value)
+    {
+        // Arrange
+        var request = With(property, value);
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
+    /// <summary>
+    /// A number the column would round out of range is the only error (EN)<br />
+    /// Số mà cột sẽ làm tròn ra ngoài miền là lỗi duy nhất (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UnstorableNumbers))]
+    public void Validator_Should_Reject_Numbers_Outside_The_Column_Range(string property, decimal value)
+    {
+        // Arrange
+        var request = With(property, value);
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().ContainSingle().Which.PropertyName.Should().Be(property);
+    }
+
+    private static TransactionCreateRequest With(string property, object value)
+    {
+        var request = CreateValidRequest();
+        typeof(TransactionCreateRequest).GetProperty(property)!.SetValue(request, value);
+        return request;
+    }
+
     /// <summary>
     /// AccountId must not be Guid.Empty (EN)<br />
     /// AccountId không được là Guid.Empty (VI)
