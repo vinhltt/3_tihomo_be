@@ -291,4 +291,41 @@ public partial class AccountServiceTests
     private static int SoftDeletes(Mock<IBaseRepository<Account, Guid>> repoMock) =>
         repoMock.Invocations.Count(invocation =>
             invocation.Method.Name == nameof(IBaseRepository<Account, Guid>.DeleteSoftAsync));
+
+    /// <summary>
+    ///     Verifies that DeleteSoftAsync refuses an account with locked transactions and deletes nothing. (EN)<br />
+    ///     Xác minh rằng DeleteSoftAsync từ chối xóa account còn giao dịch khóa và không xóa gì. (VI)
+    /// </summary>
+    [Fact]
+    public async Task DeleteSoftAsync_ShouldThrowAccountLockedWithoutDeleting_WhenAccountHasLockedTransactions()
+    {
+        // Arrange
+        var harness = new LockedAccountHarness(locked: true);
+        var service = CreateService(_mapper, harness.UnitOfWork.Object, new Mock<ILogger<AccountService>>().Object);
+
+        // Act
+        Func<Task> act = () => service.DeleteSoftAsync(harness.AccountId);
+
+        // Assert
+        await harness.ShouldRefuseBeforeWriting(act);
+    }
+
+    /// <summary>
+    ///     Verifies that DeleteSoftAsync deletes an account without marker without reading any transaction. (EN)<br />
+    ///     Xác minh rằng DeleteSoftAsync xóa được account không có mốc mà không đọc giao dịch nào. (VI)
+    /// </summary>
+    [Fact]
+    public async Task DeleteSoftAsync_ShouldNotQueryAMarker_WhenAccountIsNotLocked()
+    {
+        // Arrange
+        var harness = new LockedAccountHarness(locked: false);
+        var service = CreateService(_mapper, harness.UnitOfWork.Object, new Mock<ILogger<AccountService>>().Object);
+
+        // Act
+        var result = await service.DeleteSoftAsync(harness.AccountId);
+
+        // Assert
+        result.Should().Be(1);
+        harness.Transactions.Invocations.Should().BeEmpty();
+    }
 }

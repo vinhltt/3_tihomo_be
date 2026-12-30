@@ -492,6 +492,10 @@ public class ExpectedTransactionService(
         {
             return Failure(id, ExpectedTransactionActionOutcome.Conflict, CoreFinanceErrorCodes.TransactionBeforeInitDate, ex.Message);
         }
+        catch (BalanceLockException ex)
+        {
+            return Failure(id, ExpectedTransactionActionOutcome.Conflict, ex.Code, ex.Message);
+        }
         catch (ResourceLockTimeoutException)
         {
             logger.LogWarning("Account busy during expected transaction action {ExpectedTransactionId}", id);

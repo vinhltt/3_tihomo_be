@@ -86,6 +86,10 @@ public class AccountService(
     ///     (EN) The account is missing or outside owner scope.<br />
     ///     (VI) Account không tồn tại hoặc ngoài phạm vi owner.
     /// </exception>
+    /// <exception cref="BalanceLockException">
+    ///     (EN) InitialBalance or InitDate changes on an account with locked transactions.<br />
+    ///     (VI) Đổi InitialBalance hoặc InitDate của account còn giao dịch khóa.
+    /// </exception>
     /// <exception cref="ResourceLockTimeoutException">
     ///     (EN) The account is busy.<br />(VI) Account đang bận.
     /// </exception>
@@ -105,10 +109,14 @@ public class AccountService(
 
             var (initialBalance, initDate) = (entity.InitialBalance, entity.InitDate);
             Mapper.Map(request, entity);
+            // Both feed every balance of the account, the locked ones included.
+            var openingChanged = entity.InitialBalance != initialBalance || entity.InitDate != initDate;
+            if (openingChanged)
+                await writeGuard.EnsureNothingLockedAsync(entity);
             if (await _unitOfWork.Repository<Account, Guid>().UpdateAsync(entity) == 0)
                 throw new UpdateFailedException(CoreFinanceMessages.EntityUpdateFailed);
-            // Both feed every balance of the account, so it is recalculated from its first transaction.
-            if (entity.InitialBalance != initialBalance || entity.InitDate != initDate)
+            // A new opening changes every balance, so the account is recalculated from its first transaction.
+            if (openingChanged)
                 await writeGuard.MarkForRecalculationAsync(id, null);
 
             var result = Mapper.Map<AccountViewModel>(entity);
@@ -132,6 +140,10 @@ public class AccountService(
     ///     (EN) The account is missing or outside owner scope; nothing is deleted.<br />
     ///     (VI) Account không tồn tại hoặc ngoài phạm vi owner; không xóa gì.
     /// </exception>
+    /// <exception cref="BalanceLockException">
+    ///     (EN) The account has locked transactions; nothing is deleted.<br />
+    ///     (VI) Account còn giao dịch khóa; không xóa gì.
+    /// </exception>
     /// <exception cref="ResourceLockTimeoutException">
     ///     (EN) The account is busy; nothing is deleted.<br />(VI) Account đang bận; không xóa gì.
     /// </exception>
@@ -143,7 +155,8 @@ public class AccountService(
             // Lock before the read: a PUT saves every column, the deletion mark it read included.
             await writeGuard.LockAccountsAsync([id]);
             // The repository delete finds the account by key alone, so the owner-scoped read comes first.
-            await RequireOwnedAsync(id);
+            var entity = await RequireOwnedAsync(id);
+            await writeGuard.EnsureNothingLockedAsync(entity);
             var affected = await base.DeleteSoftAsync(id);
             await trans.CommitAsync();
             return affected;

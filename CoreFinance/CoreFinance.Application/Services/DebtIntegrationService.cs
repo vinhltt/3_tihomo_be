@@ -143,6 +143,9 @@ public class DebtIntegrationService(
             if (linked.Any(t => t.DebtLinkPermanent)) return PermanentlyLocked();
             var disbursements = linked.Where(row => IsOwnDisbursement(row, debtId)).ToList();
             await writeGuard.LockAccountsAsync(disbursements.Select(row => row.AccountId), cancellationToken);
+            foreach (var row in disbursements)
+                await writeGuard.EnsureAfterLockAsync(row.AccountId, row.TransactionDate, row.No, row.Id,
+                    cancellationToken);
             // Before the unlinking below, after which a disbursement can no longer be told apart.
             foreach (var row in disbursements)
                 await writeGuard.MarkForRecalculationAsync(row.AccountId, row.TransactionDate, cancellationToken);
@@ -279,9 +282,12 @@ public class DebtIntegrationService(
         TransactionWriteGuard.EnsureNotBeforeInitDate(account, date);
 
         var row = mapper.Map<Transaction>(createRequest);
+        // The id is the last part of the position, so it is set before the position is checked.
+        row.Id = Guid.CreateVersion7();
         Link(row, movement);
         row.DebtCreationRef = movement.LinkId;
         row.No = await writeGuard.NextNoAsync(account.Id, date, cancellationToken);
+        await writeGuard.EnsureAfterLockAsync(row.AccountId, row.TransactionDate, row.No, row.Id, cancellationToken);
         await Transactions.CreateAsync(row, cancellationToken);
         await writeGuard.MarkForRecalculationAsync(row.AccountId, row.TransactionDate, cancellationToken);
         return row;

@@ -148,4 +148,69 @@ public partial class TransactionServiceTests
         repoMock.Verify(r => r.DeleteSoftAsync(transactionId), Times.Once);
         unitOfWorkMock.Verify(u => u.SaveChangesAsync(), Times.Never);
     }
+
+    /// <summary>
+    ///     Verifies that DeleteSoftAsync refuses a locked row, the marker included, and deletes nothing. (EN)<br />
+    ///     Xác minh rằng DeleteSoftAsync từ chối dòng khóa, kể cả dòng mốc, và không xóa gì. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-8)]
+    public async Task DeleteSoftAsync_ShouldThrowBalanceLockWithoutDeleting_WhenRowIsNotAfterTheMarker(int daysFromMarker)
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var marker = LockRow(accountId, LockMarkerDate, 2, LockMarkerId, true);
+        var row = daysFromMarker == 0
+            ? marker
+            : LockRow(accountId, LockMarkerDate.AddDays(daysFromMarker), 1, locked: true);
+        var harness = new LockHarness(_mapper, [LockHarness.LockedAccount(accountId)],
+            row == marker ? [marker] : [marker, row]);
+
+        // Act
+        Func<Task> act = () => harness.Service.DeleteSoftAsync(row.Id);
+
+        // Assert
+        await harness.ShouldRefuseBeforeWriting(act);
+    }
+
+    /// <summary>
+    ///     Verifies that DeleteSoftAsync deletes a row after the marker, at the same instant too. (EN)<br />
+    ///     Xác minh rằng DeleteSoftAsync xóa được dòng đứng sau mốc, kể cả cùng thời điểm. (VI)
+    /// </summary>
+    [Fact]
+    public async Task DeleteSoftAsync_ShouldDelete_WhenRowIsAfterTheMarker()
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var row = LockRow(accountId, LockMarkerDate, 3);
+        var harness = new LockHarness(_mapper, [LockHarness.LockedAccount(accountId)], row,
+            LockRow(accountId, LockMarkerDate, 2, LockMarkerId, true));
+
+        // Act
+        var result = await harness.Service.DeleteSoftAsync(row.Id);
+
+        // Assert
+        result.Should().Be(1);
+    }
+
+    /// <summary>
+    ///     Verifies that DeleteSoftAsync reads no transaction but the deleted one when the account has no marker.
+    ///     (EN)<br />
+    ///     Xác minh rằng DeleteSoftAsync chỉ đọc đúng giao dịch đang xóa khi account không có mốc. (VI)
+    /// </summary>
+    [Fact]
+    public async Task DeleteSoftAsync_ShouldNotQueryAMarker_WhenAccountIsNotLocked()
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var row = LockRow(accountId, LockMarkerDate, 1);
+        var harness = new LockHarness(_mapper, [new Account { Id = accountId }], row);
+
+        // Act
+        await harness.Service.DeleteSoftAsync(row.Id);
+
+        // Assert
+        harness.RowReads.Should().Be(1);
+    }
 }
