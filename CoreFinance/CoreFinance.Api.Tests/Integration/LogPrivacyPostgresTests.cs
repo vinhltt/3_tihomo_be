@@ -47,6 +47,65 @@ public class LogPrivacyPostgresTests
     }
 
     /// <summary>
+    ///     (EN) A refused lock, a lock and an unlock leave the balances and statement balance of the account out of logs
+    ///     and spans.<br />
+    ///     (VI) Lần khóa bị từ chối, lần khóa và lần mở khóa không để số dư và số sao kê của account vào log và span.
+    /// </summary>
+    [Fact]
+    public async Task BalanceLockRequests_ShouldNotCopyAmountsIntoLogsOrSpans()
+    {
+        // The balance of the one transaction, and a statement balance that differs from it.
+        const string rowBalance = "4417060.05";
+        const string statement = "2295069.18";
+        await using var host = await LogPrivacyHost.CreateOnPostgresAsync();
+        using var client = CreateClient(host);
+        var markers = Markers.New();
+        await CreateAccountAndTransactionAsync(host, client, markers);
+        Guid accountId;
+        Guid transactionId;
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var database = scope.ServiceProvider.GetRequiredService<CoreFinanceDbContext>().Database;
+            // What the recalculation would write, and no pending mark, so that no job touches the row meanwhile.
+            await database.ExecuteSqlRawAsync(
+                $"UPDATE transactions SET balance = {rowBalance}, balance_bank = {statement}; " +
+                "DELETE FROM account_balance_states");
+            accountId = (await database.SqlQueryRaw<Guid>("SELECT id AS \"Value\" FROM accounts").ToListAsync())
+                .Single();
+            transactionId = (await database.SqlQueryRaw<Guid>("SELECT id AS \"Value\" FROM transactions").ToListAsync())
+                .Single();
+        }
+
+        async Task<HttpRequestMessage> LockRequestAsync()
+        {
+            var row = await client.GetFromJsonAsync<JsonElement>($"/api/Transaction/{transactionId}");
+            return new HttpRequestMessage(HttpMethod.Post, $"/api/Account/{accountId}/lock-balance/{transactionId}")
+            {
+                Content = new FormUrlEncodedContent(new Dictionary<string, string>
+                {
+                    ["version"] = row.GetProperty("version").GetString()!
+                })
+            };
+        }
+
+        var refused = await SendAsync(host, client, await LockRequestAsync(), HttpStatusCode.Conflict);
+        await using (var scope = host.Services.CreateAsyncScope())
+            await scope.ServiceProvider.GetRequiredService<CoreFinanceDbContext>().Database
+                .ExecuteSqlRawAsync("UPDATE transactions SET balance_bank = balance");
+        var traceIds = new[]
+        {
+            refused,
+            await SendAsync(host, client, await LockRequestAsync()),
+            await SendAsync(host, client,
+                new HttpRequestMessage(HttpMethod.Post, $"/api/Account/{accountId}/unlock-balance"))
+        };
+
+        AssertTraced(host, traceIds);
+        AssertNoLeaks(host,
+            [.. markers.Forbidden, ("transaction balance", rowBalance), ("statement balance", statement)]);
+    }
+
+    /// <summary>
     ///     (EN) Filtering by description, search value and amount leaves those values out of logs and spans.<br />
     ///     (VI) Lọc theo mô tả, search value và số tiền không để các giá trị đó vào log và span.
     /// </summary>

@@ -1,4 +1,5 @@
 using CoreFinance.Domain.BaseRepositories;
+using CoreFinance.Domain.Entities;
 using Microsoft.EntityFrameworkCore;
 using Npgsql;
 using NpgsqlTypes;
@@ -29,6 +30,21 @@ public class AccountBalanceRepository(CoreFinanceDbContext context, ICurrentUser
         WHERE a.id = @account AND a.user_id = @owner;
         """;
 
+    // Flips only the flags that differ from "up to @through" in the order of the database guard; without it none is.
+    private const string SetLockedRowsSql = """
+        SELECT set_config('corefinance.balance_lock', 'on', true);
+        UPDATE transactions t SET is_balance_locked = NOT t.is_balance_locked
+        WHERE t.account_id = @account AND t.user_id = @owner AND t.is_deleted IS NULL
+          AND t.is_balance_locked <> EXISTS (
+            SELECT FROM transactions m
+            WHERE m.id = @through AND m.account_id = @account AND m.user_id = @owner
+              AND (t.transaction_date, t.no IS NULL, coalesce(t.no, 0), t.id)
+                  <= (m.transaction_date, m.no IS NULL, coalesce(m.no, 0), m.id));
+        """;
+
+    private const string SetLockMarkerSql =
+        "UPDATE accounts SET last_locked_transaction_id = @through WHERE id = @account AND user_id = @owner";
+
     /// <inheritdoc />
     public Task RecalculateAsync(Guid accountId, DateTime? from, CancellationToken cancellationToken = default)
     {
@@ -41,4 +57,39 @@ public class AccountBalanceRepository(CoreFinanceDbContext context, ICurrentUser
         ];
         return context.Database.ExecuteSqlRawAsync(RecalculateSql, parameters, cancellationToken);
     }
+
+    /// <inheritdoc />
+    // The query filter of the model, composed around the SQL, drops a soft-deleted row.
+    public Task<Account?> HoldAccountAsync(Guid accountId, CancellationToken cancellationToken = default) =>
+        context.Accounts.FromSqlRaw("SELECT * FROM accounts WHERE id = @account AND user_id = @owner FOR UPDATE",
+                new NpgsqlParameter("account", accountId), new NpgsqlParameter("owner", currentUser.UserId))
+            .AsNoTracking()
+            .SingleOrDefaultAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public Task<Transaction?> HoldTransactionAsync(Guid accountId, Guid transactionId,
+        CancellationToken cancellationToken = default) =>
+        // xmin is a system column, which * leaves out.
+        context.Transactions.FromSqlRaw(
+                "SELECT *, xmin FROM transactions WHERE id = @transaction AND account_id = @account " +
+                "AND user_id = @owner FOR UPDATE",
+                new NpgsqlParameter("transaction", transactionId), new NpgsqlParameter("account", accountId),
+                new NpgsqlParameter("owner", currentUser.UserId))
+            .AsNoTracking()
+            .SingleOrDefaultAsync(cancellationToken);
+
+    /// <inheritdoc />
+    public Task SetLockedRowsAsync(Guid accountId, Guid? through, CancellationToken cancellationToken = default) =>
+        context.Database.ExecuteSqlRawAsync(SetLockedRowsSql, LockParameters(accountId, through), cancellationToken);
+
+    /// <inheritdoc />
+    public Task SetLockMarkerAsync(Guid accountId, Guid? through, CancellationToken cancellationToken = default) =>
+        context.Database.ExecuteSqlRawAsync(SetLockMarkerSql, LockParameters(accountId, through), cancellationToken);
+
+    private NpgsqlParameter[] LockParameters(Guid accountId, Guid? through) =>
+    [
+        new("account", accountId),
+        new("owner", currentUser.UserId),
+        new("through", NpgsqlDbType.Uuid) { Value = (object?)through ?? DBNull.Value }
+    ];
 }

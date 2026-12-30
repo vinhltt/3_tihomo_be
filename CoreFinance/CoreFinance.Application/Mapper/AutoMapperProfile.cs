@@ -25,6 +25,10 @@ public class AutoMapperProfile : Profile
             .ForMember(dest => dest.CurrentBalance, opt => opt.MapFrom(src => src.InitialBalance));
         CreateMap<Account, AccountUpdateRequest>().ReverseMap();
         CreateMap<Account, AccountViewModel>().ReverseMap();
+        // The date and balance come from the marker transaction, which the account service reads.
+        CreateMap<Account, AccountDetailViewModel>()
+            .ForMember(dest => dest.LastLockedDate, opt => opt.Ignore())
+            .ForMember(dest => dest.LastLockedBalance, opt => opt.Ignore());
         CreateMap<Account, AccountSelectionViewModel>().ReverseMap();
         // Only the system writes Balance: no write request carries it, so these maps leave it untouched.
         CreateMap<Transaction, TransactionCreateRequest>().ReverseMap();
@@ -39,7 +43,10 @@ public class AutoMapperProfile : Profile
         CreateMap<Transaction, TransactionViewModel>()
             .ForMember(dest => dest.DebtLinkPermanent,
                 opt => opt.MapFrom(src => src.DebtId != null ? (bool?)src.DebtLinkPermanent : null))
-            .ReverseMap();
+            // A string, converted in the query: PostgreSQL cannot sort by the type of xmin.
+            .ForMember(dest => dest.Version, opt => opt.MapFrom(src => src.Version.ToString()))
+            .ReverseMap()
+            .ForMember(dest => dest.Version, opt => opt.Ignore());
         CreateMap<ExpectedTransaction, ExpectedTransactionCreateRequest>().ReverseMap()
             .ForMember(dest => dest.UserId, opt => opt.Ignore());
         CreateMap<ExpectedTransaction, ExpectedTransactionUpdateRequest>();

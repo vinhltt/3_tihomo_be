@@ -1,3 +1,4 @@
+using System.Globalization;
 using CoreFinance.Api.Constants;
 using CoreFinance.Api.Controllers.Base;
 using CoreFinance.Api.Infrastructures.Filters;
@@ -26,7 +27,8 @@ namespace CoreFinance.Api.Controllers;
 public class AccountController(
     ILogger<AccountController> logger,
     IAccountService accountService,
-    IBalanceRecalculationService balanceRecalculationService)
+    IBalanceRecalculationService balanceRecalculationService,
+    IBalanceLockService balanceLockService)
     : CrudController<Account, AccountCreateRequest,
         AccountUpdateRequest, AccountViewModel, Guid>(logger,
         accountService)
@@ -71,10 +73,7 @@ public class AccountController(
         }
         catch (ValidationException validationException)
         {
-            // Same ValidationProblemDetails shape as the base action, whose mapping is private.
-            foreach (var error in validationException.Errors)
-                ModelState.AddModelError(error.PropertyName, error.ErrorMessage);
-            return ValidationProblem(ModelState);
+            return ToValidationProblem(validationException);
         }
         catch (Exception ex) when (!TransactionWriteExceptionFilter.Handles(ex))
         {
@@ -123,6 +122,69 @@ public class AccountController(
         Ok(await balanceRecalculationService.GetStatusAsync(id, cancellationToken));
 
     /// <summary>
+    ///     (EN) Locks every transaction of the account up to the target. Answers 200 with the account detail; 404
+    ///     {code,message} when the account or the transaction cannot be reached, then 400 for a missing or malformed
+    ///     version, then 409 {code,message} when the lock is refused.<br />
+    ///     (VI) Khóa mọi giao dịch của account tới giao dịch đích. Trả 200 kèm chi tiết account; 404 {code,message} khi
+    ///     không tới được account hoặc giao dịch, sau đó 400 khi thiếu hoặc sai dạng version, sau đó 409 {code,message} khi
+    ///     việc khóa bị từ chối.
+    /// </summary>
+    /// <param name="id">(EN) The account.<br />(VI) Account.</param>
+    /// <param name="transactionId">(EN) The transaction to lock to.<br />(VI) Giao dịch cần khóa tới.</param>
+    /// <param name="version">
+    ///     (EN) The version of that transaction as the client read it.<br />(VI) Version của giao dịch đó mà client đã đọc.
+    /// </param>
+    /// <param name="cancellationToken">(EN) Cancels the request.<br />(VI) Hủy yêu cầu.</param>
+    [HttpPost("{id}/lock-balance/{transactionId}")]
+    [ProducesResponseType(typeof(AccountDetailViewModel), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult> LockBalanceAsync(Guid id, Guid transactionId, [FromForm] string? version,
+        CancellationToken cancellationToken)
+    {
+        // Bound as text: a malformed value must be refused after the 404 checks, not by model binding before them.
+        var request = new BalanceLockRequest
+        {
+            Version = uint.TryParse(version, NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+                ? value
+                : null
+        };
+        try
+        {
+            await balanceLockService.LockAsync(id, transactionId, request, cancellationToken);
+        }
+        catch (ValidationException validationException)
+        {
+            return ToValidationProblem(validationException);
+        }
+
+        return await GetById(id);
+    }
+
+    /// <summary>
+    ///     (EN) Moves the marker back to a locked transaction, or unlocks all without one. Answers 200 with the account
+    ///     detail; 404 {code,message} when the account or the transaction cannot be reached, 409 {code,message} when the
+    ///     transaction is not locked or the account is busy.<br />
+    ///     (VI) Dời mốc lùi về một giao dịch đang khóa, hoặc mở toàn bộ khi không gửi. Trả 200 kèm chi tiết account; 404
+    ///     {code,message} khi không tới được account hoặc giao dịch, 409 {code,message} khi giao dịch không ở trạng thái khóa
+    ///     hoặc account đang bận.
+    /// </summary>
+    /// <param name="id">(EN) The account.<br />(VI) Account.</param>
+    /// <param name="request">(EN) The new last locked transaction.<br />(VI) Giao dịch khóa cuối mới.</param>
+    /// <param name="cancellationToken">(EN) Cancels the request.<br />(VI) Hủy yêu cầu.</param>
+    [HttpPost("{id}/unlock-balance")]
+    [ProducesResponseType(typeof(AccountDetailViewModel), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status404NotFound)]
+    [ProducesResponseType(StatusCodes.Status409Conflict)]
+    public async Task<ActionResult> UnlockBalanceAsync(Guid id, [FromForm] BalanceUnlockRequest request,
+        CancellationToken cancellationToken)
+    {
+        await balanceLockService.UnlockAsync(id, request, cancellationToken);
+        return await GetById(id);
+    }
+
+    /// <summary>
     ///     (EN) Gets an account by its unique code identifier.<br />
     ///     (VI) Lấy tài khoản theo mã định danh duy nhất.
     /// </summary>
@@ -161,5 +223,13 @@ public class AccountController(
     {
         var result = await accountService.GetAccountSelectionAsync();
         return Ok(result);
+    }
+
+    // Same ValidationProblemDetails shape as the base actions, whose mapping is private.
+    private ActionResult ToValidationProblem(ValidationException validationException)
+    {
+        foreach (var error in validationException.Errors)
+            ModelState.AddModelError(error.PropertyName, error.ErrorMessage);
+        return ValidationProblem(ModelState);
     }
 }

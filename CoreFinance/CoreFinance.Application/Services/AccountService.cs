@@ -54,6 +54,25 @@ public class AccountService(
 
     /// <inheritdoc />
     /// <remarks>
+    ///     (EN) Returns an <see cref="AccountDetailViewModel" />, which carries the date and balance of the marker
+    ///     transaction of a locked account.<br />
+    ///     (VI) Trả <see cref="AccountDetailViewModel" />, kèm ngày và số dư của giao dịch mốc của account đang khóa.
+    /// </remarks>
+    public override async Task<AccountViewModel?> GetByIdAsync(Guid id)
+    {
+        var account = await _unitOfWork.Repository<Account, Guid>().GetByIdNoTrackingAsync(id);
+        if (account == null) return null;
+        var result = Mapper.Map<AccountDetailViewModel>(account);
+        if (account.LastLockedTransactionId is not { } markerId) return result;
+
+        var marker = await _unitOfWork.Repository<Transaction, Guid>().GetByIdNoTrackingAsync(markerId);
+        result.LastLockedDate = marker?.TransactionDate;
+        result.LastLockedBalance = marker?.Balance;
+        return result;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
     ///     (EN) Replaces the account under the lock of the transaction writes: an optional field left null is cleared.
     ///     InitDate may equal the stored day or be earlier; without a stored day, any day up to today (UTC+7).<br />
     ///     (VI) Thay toàn bộ account dưới cùng khóa với đường ghi giao dịch: field tùy chọn để null thì bị xóa. InitDate
