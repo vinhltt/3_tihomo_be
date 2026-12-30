@@ -30,7 +30,10 @@ public class TransactionBulkService(
     // Own options: a change of the API options must not change stored hashes. Leaving nulls out keeps the hash of a
     // stored batch when an optional field is added later.
     private static readonly JsonSerializerOptions HashOptions = new()
-        { DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull };
+    {
+        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
+        Converters = { new PlainDecimalConverter() }
+    };
 
     /// <inheritdoc />
     public async Task<TransactionBulkCreateResponse> CreateAsync(TransactionBulkCreateRequest request)
@@ -173,5 +176,16 @@ public class TransactionBulkService(
             .Select(item => item.index)
             .ToList();
         if (early.Count > 0) throw new TransactionBeforeInitDateException(initDate, early);
+    }
+
+    // Writes 10, 10.0 and 10.00 the same way: a decimal keeps its trailing zeros, but they are the same amount.
+    private sealed class PlainDecimalConverter : JsonConverter<decimal>
+    {
+        public override decimal Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options) =>
+            reader.GetDecimal();
+
+        // Dividing by a one with the largest scale drops the trailing zeros and keeps the value.
+        public override void Write(Utf8JsonWriter writer, decimal value, JsonSerializerOptions options) =>
+            writer.WriteNumberValue(value / 1.0000000000000000000000000000m);
     }
 }

@@ -379,6 +379,11 @@ public static class CoreFinanceMessages
     /// </summary>
     public const string IdempotencyKeyReused = "The Idempotency-Key was already used for another request / Idempotency-Key đã được dùng cho một yêu cầu khác";
     /// <summary>
+    ///     (EN) A text holds a NUL character, which the database cannot store; usually a file read in the wrong encoding.<br />
+    ///     (VI) Chuỗi chứa ký tự NUL mà database không lưu được; thường do đọc file sai bảng mã.
+    /// </summary>
+    public const string TextContainsNul = "The text must not contain a NUL character / Chuỗi không được chứa ký tự NUL";
+    /// <summary>
     ///     (EN) A row of a batch is null or not an object.<br />
     ///     (VI) Một dòng của lô là null hoặc không phải đối tượng.
     /// </summary>

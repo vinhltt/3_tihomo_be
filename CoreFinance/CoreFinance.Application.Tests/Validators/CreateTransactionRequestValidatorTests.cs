@@ -186,6 +186,29 @@ public class CreateTransactionRequestValidatorTests
     }
 
     /// <summary>
+    /// A text with a NUL character, which the database cannot store, is the only error (EN)<br />
+    /// Chuỗi chứa ký tự NUL mà database không lưu được là lỗi duy nhất (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(nameof(TransactionCreateRequest.Description))]
+    [InlineData(nameof(TransactionCreateRequest.TransactionCode))]
+    [InlineData(nameof(TransactionCreateRequest.CategorySummary))]
+    [InlineData(nameof(TransactionCreateRequest.Note))]
+    [InlineData(nameof(TransactionCreateRequest.ImportFrom))]
+    [InlineData(nameof(TransactionCreateRequest.Group))]
+    public void Validator_Should_Reject_Text_With_A_Nul_Character(string property)
+    {
+        // Arrange
+        var request = With(property, "a\0b");
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().ContainSingle().Which.PropertyName.Should().Be(property);
+    }
+
+    /// <summary>
     /// Both ends of the decimal columns pass; revenue and spent amounts have only the upper end here (EN)<br />
     /// Hai đầu miền của cột decimal được chấp nhận; số thu và số chi ở đây chỉ có đầu trên (VI)
     /// </summary>

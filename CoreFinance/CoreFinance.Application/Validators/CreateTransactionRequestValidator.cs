@@ -1,4 +1,6 @@
+using System.Linq.Expressions;
 using CoreFinance.Application.DTOs.Transaction;
+using CoreFinance.Domain.Constants;
 using FluentValidation;
 
 namespace CoreFinance.Application.Validators;
@@ -33,11 +35,19 @@ public class CreateTransactionRequestValidator : AbstractValidator<TransactionCr
         RuleFor(x => x.IncreaseCreditLimit).InclusiveBetween(-MaxStoredBalance, MaxStoredBalance);
         RuleFor(x => x.UsedPercent).InclusiveBetween(-MaxStoredPercent, MaxStoredPercent);
         // The lengths of the text columns.
-        RuleFor(x => x.Description).MaximumLength(500);
-        RuleFor(x => x.TransactionCode).MaximumLength(50);
-        RuleFor(x => x.CategorySummary).MaximumLength(200);
-        RuleFor(x => x.Note).MaximumLength(1000);
-        RuleFor(x => x.ImportFrom).MaximumLength(100);
-        RuleFor(x => x.Group).MaximumLength(100);
+        TextRule(x => x.Description, 500);
+        TextRule(x => x.TransactionCode, 50);
+        TextRule(x => x.CategorySummary, 200);
+        TextRule(x => x.Note, 1000);
+        TextRule(x => x.ImportFrom, 100);
+        TextRule(x => x.Group, 100);
+    }
+
+    // PostgreSQL text cannot hold a NUL character; without this rule the insert would fail with no row or field.
+    private void TextRule(Expression<Func<TransactionCreateRequest, string?>> field, int maxLength)
+    {
+        RuleFor(field).Cascade(CascadeMode.Stop)
+            .MaximumLength(maxLength)
+            .Must(text => text?.Contains('\0') != true).WithMessage(CoreFinanceMessages.TextContainsNul);
     }
 }

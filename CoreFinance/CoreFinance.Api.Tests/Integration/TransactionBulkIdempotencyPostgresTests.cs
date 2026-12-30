@@ -190,6 +190,7 @@ public sealed class TransactionBulkIdempotencyPostgresTests(ITestOutputHelper ou
             ("batch account on the row", With(Row(ValidDate), "accountId", accountId)),
             ("explicit null", With(Row(ValidDate), "note", null)),
             ("explicit default", With(Row(ValidDate), "syncSms", false)),
+            ("trailing zeros of an amount", With(Row(ValidDate), "spentAmount", 10.00m)),
             ("names reordered and in PascalCase", new Dictionary<string, object?>
             {
                 ["Description"] = "bulk row", ["CategoryType"] = "Expense", ["RevenueAmount"] = 0m,

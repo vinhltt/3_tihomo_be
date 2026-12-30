@@ -255,17 +255,17 @@ public partial class TransactionBulkServiceTests
     }
 
     /// <summary>
-    ///     (EN) The No and UserId of a row, an explicit batch account and a UTC or unspecified kind of the same date
-    ///     do not
-    ///     change the content.<br />
-    ///     (VI) No và UserId của dòng, account của lô ghi rõ và ngày cùng giá trị dạng UTC hay không xác định không làm
-    ///     đổi nội dung.
+    ///     (EN) The No and UserId of a row, an explicit batch account, a UTC or unspecified kind of the same date and
+    ///     trailing zeros of an amount do not change the content.<br />
+    ///     (VI) No và UserId của dòng, account của lô ghi rõ, ngày cùng giá trị dạng UTC hay không xác định và số 0 ở
+    ///     cuối của số tiền không làm đổi nội dung.
     /// </summary>
     [Theory]
     [InlineData("no")]
     [InlineData("userId")]
     [InlineData("batch account on the row")]
     [InlineData("utc date")]
+    [InlineData("trailing zeros of an amount")]
     public async Task CreateAsync_ShouldReturnStoredIds_WhenOnlyIgnoredOrEquivalentValuesDiffer(string change)
     {
         // Arrange
@@ -278,6 +278,7 @@ public partial class TransactionBulkServiceTests
             case "no": row.No = 999; break;
             case "userId": row.UserId = Guid.CreateVersion7(); break;
             case "batch account on the row": row.AccountId = harness.AccountId; break;
+            case "trailing zeros of an amount": row.SpentAmount = row.SpentAmount * 1.00m; break;
             default: row.TransactionDate = DateTime.SpecifyKind(date, DateTimeKind.Utc); break;
         }
 
@@ -296,6 +297,7 @@ public partial class TransactionBulkServiceTests
     /// </summary>
     [Theory]
     [InlineData("amount")]
+    [InlineData("amount by one cent")]
     [InlineData("invalid amount")]
     [InlineData("description")]
     [InlineData("date")]
@@ -315,6 +317,7 @@ public partial class TransactionBulkServiceTests
         switch (change)
         {
             case "amount": one.SpentAmount = 11; break;
+            case "amount by one cent": one.SpentAmount += 0.01m; break;
             case "invalid amount": one.SpentAmount = -1; break;
             case "description": one.Description = "ONE"; break;
             case "date": one.TransactionDate = date.AddSeconds(1); break;

@@ -245,12 +245,14 @@ public sealed class TransactionBulkCreatePostgresTests
 
         // Act
         var rejected = await PostBulkAsync(api, accountId, atLimit, Row(ValidDate, description + "x"),
-            Row(ValidDate, spent: 10000000000000000m), With(Row(ValidDate), "usedPercent", 1000m));
+            Row(ValidDate, spent: 10000000000000000m), With(Row(ValidDate), "usedPercent", 1000m),
+            Row(ValidDate, "a\0b"));
 
         // Assert
         rejected.Status.Should().Be(HttpStatusCode.BadRequest, rejected.Raw);
         ErrorKeys(rejected).Should()
-            .BeEquivalentTo("items[1].description", "items[2].spentAmount", "items[3].usedPercent");
+            .BeEquivalentTo("items[1].description", "items[2].spentAmount", "items[3].usedPercent",
+                "items[4].description");
         await AssertNothingWrittenAsync(fixture);
 
         // Act
