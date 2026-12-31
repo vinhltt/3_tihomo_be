@@ -634,13 +634,8 @@ public static class CoreFinanceMessages
     /// </summary>
     public const string BalanceLockInvalidTarget = "Locking only moves forward, and unlocking can only move back to a locked transaction / Khóa chỉ tiến tới, và mở khóa chỉ lùi về một giao dịch đang khóa";
     /// <summary>
-    ///     (EN) An unlock request sends the new marker blank.<br />
-    ///     (VI) Yêu cầu mở khóa gửi mốc mới để trống.
+    ///     (EN) An unlock request sends data without the new marker in a form.<br />
+    ///     (VI) Yêu cầu mở khóa có gửi dữ liệu nhưng form không có mốc mới.
     /// </summary>
-    public const string BalanceUnlockTransactionBlank = "transactionId is blank; leave the field out to unlock every transaction / transactionId đang để trống; bỏ hẳn field này để mở mọi giao dịch";
-    /// <summary>
-    ///     (EN) An unlock request has a body that is not a form.<br />
-    ///     (VI) Yêu cầu mở khóa có body không phải dạng form.
-    /// </summary>
-    public const string BalanceUnlockFormRequired = "An unlock request is sent as a form or without a body / Yêu cầu mở khóa phải gửi dạng form hoặc không có body";
+    public const string BalanceUnlockTransactionRequired = "Send transactionId as a form field, or send nothing to unlock every transaction / Gửi transactionId dạng field của form, hoặc không gửi gì để mở mọi giao dịch";
 }
