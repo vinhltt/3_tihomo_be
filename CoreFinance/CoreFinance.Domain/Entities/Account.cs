@@ -58,8 +58,18 @@ public class Account : UserOwnedEntity<Guid>
     public decimal CurrentBalance { get; set; }
 
     /// <summary>
-    ///     Available credit limit (credit card only) (EN)
-    ///     Hạn mức tín dụng khả dụng (chỉ áp dụng cho thẻ tín dụng) (VI)
+    ///     Total credit limit at InitDate, entered by the user and never negative; null until entered, used only for a
+    ///     credit card (EN)<br />
+    ///     Hạn mức tín dụng tổng tại InitDate, do user nhập và không âm; null khi chưa nhập, chỉ dùng cho thẻ tín dụng (VI)
+    /// </summary>
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? CreditLimit { get; set; }
+
+    /// <summary>
+    ///     Available limit, computed by the system for a credit card; on other account types it is the value the user
+    ///     entered, which the system neither computes nor checks against CreditLimit (EN)<br />
+    ///     Hạn mức khả dụng, với thẻ tín dụng do hệ thống tính; với loại account khác là số user nhập, hệ thống không tính
+    ///     và không đối chiếu với CreditLimit (VI)
     /// </summary>
     [Column(TypeName = "decimal(18,2)")]
     public decimal? AvailableLimit { get; set; }

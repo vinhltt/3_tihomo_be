@@ -51,6 +51,10 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("timestamp without time zone")
                         .HasColumnName("created_at");
 
+                    b.Property<decimal?>("CreditLimit")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("credit_limit");
+
                     b.Property<string>("Currency")
                         .IsRequired()
                         .HasMaxLength(10)
@@ -556,9 +560,17 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("available_limit");
 
+                    b.Property<decimal?>("AvailableLimitBank")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("available_limit_bank");
+
                     b.Property<decimal?>("AvailableLimitCompare")
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("available_limit_compare");
+
+                    b.Property<decimal?>("AvailableLimitManual")
+                        .HasColumnType("decimal(18,2)")
+                        .HasColumnName("available_limit_manual");
 
                     b.Property<decimal?>("Balance")
                         .HasColumnType("decimal(18,2)")

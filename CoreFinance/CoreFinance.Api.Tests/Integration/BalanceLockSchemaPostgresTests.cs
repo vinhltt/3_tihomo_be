@@ -10,16 +10,18 @@ namespace CoreFinance.Api.Tests.Integration;
 /// <summary>
 ///     (EN) Real PostgreSQL proof of the balance lock at the data layer: the schema of the AddBalanceLock migration, what
 ///     the triggers refuse for direct SQL and for the repositories, how the refusals are translated, and that the
-///     recalculation leaves locked rows alone. A lock or unlock is played with raw SQL, marked by
-///     <c>corefinance.balance_lock</c>.<br />
+///     recalculation leaves locked rows alone, and the limit columns and guards of AddCreditLimit. A lock or unlock is
+///     played with raw SQL, marked by <c>corefinance.balance_lock</c>.<br />
 ///     (VI) Bằng chứng PostgreSQL thật cho khóa số dư ở lớp dữ liệu: schema của migration AddBalanceLock, những gì trigger
-///     từ chối với SQL thẳng và với repository, cách lỗi được dịch, và việc tính lại không đụng dòng khóa. Thao tác khóa
-///     hoặc mở được giả lập bằng SQL thô, đánh dấu bằng <c>corefinance.balance_lock</c>.
+///     từ chối với SQL thẳng và với repository, cách lỗi được dịch, việc tính lại không đụng dòng khóa, và các cột hạn
+///     mức cùng lớp chặn của AddCreditLimit. Thao tác khóa hoặc mở được giả lập bằng SQL thô, đánh dấu bằng
+///     <c>corefinance.balance_lock</c>.
 /// </summary>
 [Trait("Category", "Characterization")]
 public sealed class BalanceLockSchemaPostgresTests
 {
     private const string MigrationSuffix = "_AddBalanceLock";
+    private const string LimitMigrationSuffix = "_AddCreditLimit";
     private const string RegionRefused = "BL001";
     private const string AccountRefused = "BL002";
     private const string TransactionLockedCode = "transaction_balance_locked";
@@ -134,6 +136,79 @@ public sealed class BalanceLockSchemaPostgresTests
                 "SELECT count(*)::text FROM accounts WHERE last_locked_transaction_id IS NOT NULL"))
             .Should().Be("0");
         (await UpdateRowAsync(fixture, ledger.First, "spent_amount = spent_amount + 1")).Should().Be(1);
+    }
+
+    /// <summary>
+    ///     (EN) The credit limit of the account and the typed and bank available limits of a transaction are nullable
+    ///     numeric(18,2) without a default.<br />
+    ///     (VI) Hạn mức tổng của account, hạn mức khả dụng nhập tay và của ngân hàng trên giao dịch là numeric(18,2) cho phép
+    ///     null, không có giá trị mặc định.
+    /// </summary>
+    [Fact]
+    public async Task Migration_Should_Add_The_Limit_Columns_As_Nullable_Money()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+
+        // Act
+        var columns = await ScalarAsync(fixture,
+            "SELECT coalesce(string_agg(concat_ws(' ', table_name || '.' || column_name, data_type, numeric_precision, " +
+            "numeric_scale, is_nullable, coalesce(column_default, '-')), ', ' ORDER BY table_name, column_name), '') " +
+            "FROM information_schema.columns WHERE table_schema = current_schema() AND (table_name, column_name) IN " +
+            "(('accounts', 'credit_limit'), ('transactions', 'available_limit_manual'), " +
+            "('transactions', 'available_limit_bank'))");
+
+        // Assert
+        columns.Should().Be(
+            "accounts.credit_limit numeric 18 2 YES -, " +
+            "transactions.available_limit_bank numeric 18 2 YES -, " +
+            "transactions.available_limit_manual numeric 18 2 YES -");
+    }
+
+    /// <summary>
+    ///     (EN) On a database with a locked account, Down of AddCreditLimit restores the schema of the previous migration,
+    ///     the account guard included, and keeps the other data; Up again adds the columns empty and guards the credit card
+    ///     type again.<br />
+    ///     (VI) Trên database có account đang khóa, Down của AddCreditLimit trả schema về đúng migration trước, gồm cả lớp
+    ///     chặn của account, và giữ dữ liệu khác; Up lại thêm các cột trống và lại chặn đổi loại thẻ tín dụng.
+    /// </summary>
+    [Fact]
+    public async Task CreditLimitMigration_Should_Go_Down_To_The_Previous_Guard_And_Up_Again()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(targetMigration: LimitMigrationSuffix);
+        var target = fixture.MigrationId(LimitMigrationSuffix);
+        var previous = PreviousMigrationId(fixture, target);
+        await using var reference = await Thm3PostgresFixture.CreateAsync(targetMigration: previous);
+        var previousSchema = await ScalarAsync(reference, SchemaSql);
+        var limitSchema = await ScalarAsync(fixture, SchemaSql);
+        var ledger = await SeedLedgerAsync(fixture);
+        await UpdateRowAsync(fixture, ledger.First, "available_limit_manual = 1, available_limit_bank = 2");
+        await UpdateAccountAsync(fixture, ledger.Account, "credit_limit = 3");
+        await LockAsync(fixture, ledger.Account, ledger.Marker);
+        const string dataSql =
+            "SELECT concat((SELECT jsonb_agg(to_jsonb(t) - ARRAY['available_limit_manual', 'available_limit_bank'] " +
+            "ORDER BY t.id) FROM transactions t), " +
+            "(SELECT jsonb_agg(to_jsonb(a) - 'credit_limit' ORDER BY a.id) FROM accounts a))";
+        var data = await ScalarAsync(fixture, dataSql);
+
+        // Act
+        await fixture.MigrateAsync(previous);
+        var downSchema = await ScalarAsync(fixture, SchemaSql);
+        var downData = await ScalarAsync(fixture, dataSql);
+        await fixture.MigrateAsync(target);
+
+        // Assert
+        limitSchema.Should().NotBe(previousSchema);
+        downSchema.Should().Be(previousSchema);
+        downData.Should().Be(data);
+        (await ScalarAsync(fixture, SchemaSql)).Should().Be(limitSchema);
+        (await ScalarAsync(fixture,
+                "SELECT concat((SELECT count(credit_limit) FROM accounts), ':', " +
+                "(SELECT count(available_limit_manual) + count(available_limit_bank) FROM transactions))"))
+            .Should().Be("0:0");
+        (await RefusalAsync(() => UpdateAccountAsync(fixture, ledger.Account, "type = 2")))
+            .Should().Be(AccountRefused);
     }
 
     // ------------------------------------------------------------------ locked rows
@@ -279,6 +354,52 @@ public sealed class BalanceLockSchemaPostgresTests
 
         // Assert
         locked.Should().Be(RegionRefused);
+        unlocked.Should().Be(1);
+    }
+
+    /// <summary>
+    ///     (EN) On a locked row, setting, changing or clearing the typed or the bank available limit is refused with BL001,
+    ///     with or without the lock mark, and changes nothing; an unlocked row accepts both.<br />
+    ///     (VI) Trên dòng khóa, nhập, đổi hoặc xóa hạn mức khả dụng nhập tay hay của ngân hàng đều bị từ chối với BL001, có
+    ///     hay không có dấu khóa, và không đổi gì; dòng chưa khóa nhận cả hai.
+    /// </summary>
+    [Theory]
+    [InlineData("available_limit_manual")]
+    [InlineData("available_limit_bank")]
+    public async Task Update_Should_Be_Refused_For_A_Limit_Column_Of_A_Locked_Row(string column)
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        var ledger = await SeedLedgerAsync(fixture);
+        // First holds a value and Marker holds none, so a change, a clear and a first entry are all covered.
+        await UpdateRowAsync(fixture, ledger.First, $"{column} = 47500000");
+        await LockAsync(fixture, ledger.Account, ledger.Marker);
+        var rows = await ScalarAsync(fixture, RowsSnapshotSql);
+        var outcomes = new Dictionary<string, string?>();
+
+        // Act
+        outcomes["change"] = await RefusalWithMessageAsync(() =>
+            UpdateRowAsync(fixture, ledger.First, $"{column} = 47450000"));
+        outcomes["clear"] = await RefusalWithMessageAsync(() =>
+            UpdateRowAsync(fixture, ledger.First, $"{column} = NULL"));
+        outcomes["first entry"] = await RefusalWithMessageAsync(() =>
+            UpdateRowAsync(fixture, ledger.Marker, $"{column} = 47500000"));
+        outcomes["change with the lock mark"] = await RefusalWithMessageAsync(async () =>
+        {
+            await using var connection = await fixture.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await ExecuteAsync(connection, MarkSql);
+            await ExecuteAsync(connection, $"UPDATE transactions SET {column} = 47450000 WHERE id = @id",
+                Param("id", NpgsqlDbType.Uuid, ledger.First));
+            await transaction.CommitAsync();
+        });
+        var unchanged = await ScalarAsync(fixture, RowsSnapshotSql);
+        var unlocked = await UpdateRowAsync(fixture, ledger.Later, $"{column} = 47500000");
+
+        // Assert
+        outcomes.Should().BeEquivalentTo(
+            outcomes.Keys.ToDictionary(key => key, _ => $"{RegionRefused}:{LockedThrough}"));
+        unchanged.Should().Be(rows);
         unlocked.Should().Be(1);
     }
 
@@ -709,6 +830,174 @@ public sealed class BalanceLockSchemaPostgresTests
 
         // Assert
         messages.Should().HaveCount(writes.Length).And.OnlyContain(message => message == LockedThrough);
+    }
+
+    // ------------------------------------------------------------------ account credit limit
+
+    /// <summary>
+    ///     (EN) While a marker exists, raising, lowering or clearing a stored credit limit, zero included, on a credit card
+    ///     or a bank account, is refused with BL002 and only the locked date, with or without the lock mark, and changes
+    ///     nothing; writing it back with a rename succeeds, and after unlocking everything it can change.<br />
+    ///     (VI) Khi còn mốc, tăng, giảm hoặc xóa hạn mức tổng đang lưu, kể cả số 0, trên thẻ tín dụng hay account ngân hàng,
+    ///     bị từ chối với BL002 và chỉ kèm ngày đã khóa, có hay không có dấu khóa, và không đổi gì; ghi lại đúng số cũ kèm
+    ///     đổi tên thì được, và sau khi mở toàn bộ thì đổi được.
+    /// </summary>
+    [Theory]
+    [InlineData(AccountType.CreditCard, 50_000_000)]
+    [InlineData(AccountType.CreditCard, 0)]
+    [InlineData(AccountType.Bank, 50_000_000)]
+    public async Task Account_Should_Keep_A_Stored_Credit_Limit_While_A_Marker_Exists(AccountType type, int stored)
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        var ledger = await SeedLedgerAsync(fixture);
+        await UpdateAccountAsync(fixture, ledger.Account, $"type = {(int)type}, credit_limit = {stored}");
+        await LockAsync(fixture, ledger.Account, ledger.Marker);
+        var accounts = await ScalarAsync(fixture, AccountsSnapshotSql);
+        var outcomes = new Dictionary<string, string?>();
+
+        // Act
+        foreach (var change in new[]
+                 {
+                     "credit_limit = credit_limit + 1", "credit_limit = credit_limit - 1", "credit_limit = NULL",
+                     "name = 'Renamed', credit_limit = 60000000"
+                 })
+            outcomes[change] = await RefusalWithMessageAsync(() =>
+                UpdateAccountAsync(fixture, ledger.Account, change));
+        outcomes["change with the lock mark"] = await RefusalWithMessageAsync(async () =>
+        {
+            await using var connection = await fixture.OpenConnectionAsync();
+            await using var transaction = await connection.BeginTransactionAsync();
+            await ExecuteAsync(connection, MarkSql);
+            await ExecuteAsync(connection, "UPDATE accounts SET credit_limit = 60000000 WHERE id = @id",
+                Param("id", NpgsqlDbType.Uuid, ledger.Account));
+            await transaction.CommitAsync();
+        });
+        var unchanged = await ScalarAsync(fixture, AccountsSnapshotSql);
+        var writtenBack = await UpdateAccountAsync(fixture, ledger.Account,
+            "name = 'Renamed', credit_limit = credit_limit, type = type");
+        await UnlockAsync(fixture, ledger.Account, null);
+        var changedAfterUnlock = await UpdateAccountAsync(fixture, ledger.Account, "credit_limit = 60000000");
+        var clearedAfterUnlock = await UpdateAccountAsync(fixture, ledger.Account, "credit_limit = NULL");
+
+        // Assert
+        outcomes.Should().BeEquivalentTo(
+            outcomes.Keys.ToDictionary(key => key, _ => $"{AccountRefused}:{LockedThrough}"));
+        unchanged.Should().Be(accounts);
+        writtenBack.Should().Be(1);
+        changedAfterUnlock.Should().Be(1);
+        clearedAfterUnlock.Should().Be(1);
+    }
+
+    /// <summary>
+    ///     (EN) While a marker exists, the first credit limit of an account, zero included, is accepted and writes no
+    ///     transaction; together with another guarded change it is refused, and once stored it can no longer change.<br />
+    ///     (VI) Khi còn mốc, nhập hạn mức tổng lần đầu, kể cả số 0, được nhận và không ghi giao dịch nào; kèm một thay đổi
+    ///     bị chặn khác thì bị từ chối, và đã lưu rồi thì không đổi được nữa.
+    /// </summary>
+    [Theory]
+    [InlineData(50_000_000, "50000000.00")]
+    [InlineData(0, "0.00")]
+    public async Task Account_Should_Accept_The_First_Credit_Limit_While_A_Marker_Exists(int first, string stored)
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        var ledger = await SeedLedgerAsync(fixture);
+        await UpdateAccountAsync(fixture, ledger.Account, "type = 2");
+        await LockAsync(fixture, ledger.Account, ledger.Marker);
+        var accounts = await ScalarAsync(fixture, AccountsSnapshotSql);
+        var rows = await ScalarAsync(fixture, RowsSnapshotSql);
+        var outcomes = new Dictionary<string, string?>();
+
+        // Act
+        foreach (var change in new[]
+                 {
+                     $"credit_limit = {first}, initial_balance = initial_balance + 1",
+                     $"credit_limit = {first}, type = 0"
+                 })
+            outcomes[change] = await RefusalAsync(() => UpdateAccountAsync(fixture, ledger.Account, change));
+        var unchanged = await ScalarAsync(fixture, AccountsSnapshotSql);
+        var accepted = await UpdateAccountAsync(fixture, ledger.Account, $"credit_limit = {first}");
+        var second = await RefusalAsync(() =>
+            UpdateAccountAsync(fixture, ledger.Account, "credit_limit = credit_limit + 1"));
+
+        // Assert
+        outcomes.Should().BeEquivalentTo(outcomes.Keys.ToDictionary(key => key, _ => AccountRefused));
+        unchanged.Should().Be(accounts);
+        accepted.Should().Be(1);
+        second.Should().Be(AccountRefused);
+        (await ScalarAsync(fixture, "SELECT credit_limit::text FROM accounts WHERE id = @id",
+            Param("id", NpgsqlDbType.Uuid, ledger.Account))).Should().Be(stored);
+        (await ScalarAsync(fixture, RowsSnapshotSql)).Should().Be(rows);
+    }
+
+    /// <summary>
+    ///     (EN) While a marker exists, changing the type of every other account type to credit card, or of a credit card to
+    ///     every other type, is refused with BL002 and only the locked date and changes nothing; the other types change
+    ///     among themselves and a credit card can be renamed.<br />
+    ///     (VI) Khi còn mốc, đổi mọi loại account khác sang thẻ tín dụng, hoặc đổi thẻ tín dụng sang mọi loại khác, bị từ
+    ///     chối với BL002, chỉ kèm ngày đã khóa và không đổi gì; các loại còn lại đổi qua nhau được và thẻ đổi tên được.
+    /// </summary>
+    [Fact]
+    public async Task Account_Should_Not_Cross_The_Credit_Card_Type_While_A_Marker_Exists()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        var other = await SeedLockedLedgerAsync(fixture);
+        var card = await SeedLedgerAsync(fixture);
+        await UpdateAccountAsync(fixture, card.Account, $"type = {(int)AccountType.CreditCard}");
+        await LockAsync(fixture, card.Account, card.Marker);
+        // Starts from Bank, walks Wallet, DebitCard and Cash, and ends on Bank again.
+        var otherTypes = Enum.GetValues<AccountType>().Where(type => type != AccountType.CreditCard).ToList();
+        var outcomes = new Dictionary<string, string?>();
+        var accepted = new List<int>();
+
+        // Act
+        foreach (var type in otherTypes.Skip(1).Append(otherTypes[0]))
+        {
+            accepted.Add(await UpdateAccountAsync(fixture, other.Account, $"type = {(int)type}"));
+            outcomes[$"{type} to CreditCard"] = await RefusalWithMessageAsync(() =>
+                UpdateAccountAsync(fixture, other.Account, $"type = {(int)AccountType.CreditCard}"));
+            outcomes[$"CreditCard to {type}"] = await RefusalWithMessageAsync(() =>
+                UpdateAccountAsync(fixture, card.Account, $"type = {(int)type}"));
+        }
+
+        accepted.Add(await UpdateAccountAsync(fixture, card.Account, "name = 'Renamed', type = type"));
+
+        // Assert
+        outcomes.Should().HaveCount(otherTypes.Count * 2).And.BeEquivalentTo(
+            outcomes.Keys.ToDictionary(key => key, _ => $"{AccountRefused}:{LockedThrough}"));
+        accepted.Should().HaveCount(otherTypes.Count + 1).And.OnlyContain(affected => affected == 1);
+        (await ScalarAsync(fixture,
+            "SELECT concat((SELECT type FROM accounts WHERE id = @other), ':', " +
+            "(SELECT type FROM accounts WHERE id = @card))",
+            Param("other", NpgsqlDbType.Uuid, other.Account), Param("card", NpgsqlDbType.Uuid, card.Account)))
+            .Should().Be("0:2");
+    }
+
+    /// <summary>
+    ///     (EN) An account without a marker changes and clears its credit limit and moves to and from credit card
+    ///     freely.<br />
+    ///     (VI) Account không có mốc đổi, xóa hạn mức tổng và đổi sang, khỏi thẻ tín dụng tự do.
+    /// </summary>
+    [Fact]
+    public async Task Account_Should_Not_Restrict_The_Limit_Or_The_Type_Without_A_Marker()
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        var ledger = await SeedLedgerAsync(fixture);
+        var writes = new List<int>();
+
+        // Act
+        foreach (var change in new[]
+                 {
+                     "type = 2", "credit_limit = 50000000", "credit_limit = 60000000", "credit_limit = NULL",
+                     "credit_limit = 0", "type = 0", "type = 2, credit_limit = 1"
+                 })
+            writes.Add(await UpdateAccountAsync(fixture, ledger.Account, change));
+
+        // Assert
+        writes.Should().HaveCount(7).And.OnlyContain(affected => affected == 1);
     }
 
     // ------------------------------------------------------------------ translation
@@ -1172,6 +1461,20 @@ public sealed class BalanceLockSchemaPostgresTests
         catch (PostgresException exception)
         {
             return exception.SqlState;
+        }
+    }
+
+    // The SQLSTATE and the message of a refused write, or null when it is accepted.
+    private static async Task<string?> RefusalWithMessageAsync(Func<Task> write)
+    {
+        try
+        {
+            await write();
+            return null;
+        }
+        catch (PostgresException exception)
+        {
+            return $"{exception.SqlState}:{exception.MessageText}";
         }
     }
 
