@@ -44,7 +44,8 @@ public class AccountGetByCodeContractTests : IClassFixture<WebApplicationFactory
                     ["JwtSettings:SecretKey"] = "test_secret_key_for_testing_minimum_32_characters",
                     ["JwtSettings:Issuer"] = "test_issuer",
                     ["JwtSettings:Audience"] = "test_audience",
-                    ["ConnectionStrings:DefaultConnection"] = "InMemory"
+                    ["ConnectionStrings:DefaultConnection"] = "InMemory",
+                    ["RabbitMQ:Password"] = "test-broker-password"
                 });
             });
 

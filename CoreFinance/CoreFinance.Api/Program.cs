@@ -64,7 +64,9 @@ builder.Services.AddMassTransit(x =>
         var rabbitMqSettings = builder.Configuration.GetSection("RabbitMQ");
         var host = rabbitMqSettings["Host"] ?? "localhost";
         var username = rabbitMqSettings["Username"] ?? "tihomo";
-        var password = rabbitMqSettings["Password"] ?? "tihomo123";
+        var password = rabbitMqSettings["Password"];
+        if (string.IsNullOrWhiteSpace(password))
+            throw new InvalidOperationException("RabbitMQ:Password is not configured.");
 
         cfg.Host(host, "/", h =>
         {

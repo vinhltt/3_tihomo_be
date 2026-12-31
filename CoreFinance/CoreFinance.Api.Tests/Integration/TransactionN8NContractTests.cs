@@ -31,6 +31,7 @@ public class TransactionN8NContractTests : IClassFixture<WebApplicationFactory<P
         _factory = factory.WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
+            builder.UseSetting("RabbitMQ:Password", "test-broker-password");
             builder.ConfigureServices(services =>
             {
                 // Remove existing DbContext

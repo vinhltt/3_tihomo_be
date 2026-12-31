@@ -1,3 +1,4 @@
+using CoreFinance.Api.Infrastructures.Filters;
 using CoreFinance.Contracts.Messages;
 using MassTransit;
 using Microsoft.AspNetCore.Mvc;
@@ -17,6 +18,7 @@ public class TestController(IPublishEndpoint publishEndpoint, ILogger<TestContro
     /// Endpoint test để publish message mẫu vào RabbitMQ để test full flow
     /// </summary>
     [HttpPost("publish-test-message")]
+    [DevelopmentOnly]
     public async Task<IActionResult> PublishTestMessage()
     {
         var correlationId = Guid.CreateVersion7();
