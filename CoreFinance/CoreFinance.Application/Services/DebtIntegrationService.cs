@@ -82,12 +82,16 @@ public class DebtIntegrationService(
         return unitOfWork.ExecuteDebtWriteAsync(logger, debtId, async () =>
         {
             // By link, never by creation reference: a released transaction may already stand for another payment.
-            var row = await Transactions.GetQueryableTable()
+            var row = await Transactions.GetNoTrackingEntities()
                 .SingleOrDefaultAsync(t => t.DebtLinkId == paymentId, cancellationToken);
             if (row == null) return DebtIntegrationResult<bool>.Success(true);
             if (IsHeldElsewhere(row, debtId, paymentId, DebtLinkKind.Payment))
                 return DebtIntegrationResult<bool>.Failure(Outcome.NotFound, CoreFinanceErrorCodes.DebtPaymentNotFound, CoreFinanceMessages.DebtPaymentNotFound);
             if (row.DebtLinkPermanent) return PermanentlyLocked();
+            // The account lock comes before the row is read for writing: a lock to or unlock changes its xmin.
+            await writeGuard.LockAccountsAsync([row.AccountId], cancellationToken);
+            row = await Transactions.GetQueryableTable()
+                .SingleAsync(t => t.DebtLinkId == paymentId, cancellationToken);
 
             var installment = await Installments.GetQueryableTable()
                 .SingleOrDefaultAsync(i => i.DebtId == debtId && i.ActualTransactionId == row.Id, cancellationToken);
@@ -226,7 +230,8 @@ public class DebtIntegrationService(
         var creates = mode == DebtIntegrationValues.ModeCreate;
         if (!creates && transactionId is { } id)
         {
-            existing = await Transactions.GetByIdAsync(id, cancellationToken);
+            // Not tracked: a link reads the row again under the account lock.
+            existing = await Transactions.GetNoTrackingEntities().SingleOrDefaultAsync(t => t.Id == id, cancellationToken);
             if (existing == null)
                 return (null, null, DebtIntegrationResult<T>.Failure(Outcome.NotFound, CoreFinanceErrorCodes.ActualTransactionNotFound, CoreFinanceMessages.ActualTransactionNotFound));
         }
@@ -249,25 +254,40 @@ public class DebtIntegrationService(
         if (!string.Equals(account?.Currency, DebtCurrency, StringComparison.OrdinalIgnoreCase))
             return (null, DebtIntegrationResult<T>.Failure(Outcome.InvalidRequest, CoreFinanceErrorCodes.DebtAccountNotVnd, CoreFinanceMessages.DebtAccountNotVnd));
         if (existing == null) return (await CreateAsync(movement, account!, cancellationToken), null);
+        if (await RefuseLinkAsync<T>(movement, existing, cancellationToken) is { } refused) return (null, refused);
 
+        // The transaction may have changed while the lock was awaited, so it is read and checked again.
+        await writeGuard.LockAccountsAsync([existing.AccountId], cancellationToken);
+        var row = await Transactions.GetByIdAsync(existing.Id, cancellationToken);
+        if (row == null)
+            return (null, DebtIntegrationResult<T>.Failure(Outcome.NotFound, CoreFinanceErrorCodes.ActualTransactionNotFound, CoreFinanceMessages.ActualTransactionNotFound));
+        // Only the lock of the account it left is held.
+        if (row.AccountId != existing.AccountId)
+            return (null, DebtIntegrationResult<T>.Failure(Outcome.Conflict, CoreFinanceErrorCodes.ConcurrencyConflict, CoreFinanceMessages.DebtDataChanged));
+        if (await RefuseLinkAsync<T>(movement, row, cancellationToken) is { } changed) return (null, changed);
+
+        // Marked before the row changes: saving the mark would otherwise save the link with it.
+        await writeGuard.MarkForRecalculationAsync(row.AccountId, row.TransactionDate, cancellationToken);
+        Link(row, movement);
+        row.Stamp();
+        return (row, null);
+    }
+
+    private async Task<DebtIntegrationResult<T>?> RefuseLinkAsync<T>(DebtMovement movement, Transaction existing,
+        CancellationToken cancellationToken)
+    {
         var (amount, otherSide) = movement.Spends
             ? (existing.SpentAmount, existing.RevenueAmount)
             : (existing.RevenueAmount, existing.SpentAmount);
         if (amount <= 0 || otherSide != 0)
-            return (null, DebtIntegrationResult<T>.Failure(Outcome.InvalidRequest, CoreFinanceErrorCodes.DebtTransactionDirectionMismatch, CoreFinanceMessages.DebtTransactionDirectionMismatch));
+            return DebtIntegrationResult<T>.Failure(Outcome.InvalidRequest, CoreFinanceErrorCodes.DebtTransactionDirectionMismatch, CoreFinanceMessages.DebtTransactionDirectionMismatch);
         if (amount != movement.Amount)
-            return (null, DebtIntegrationResult<T>.Failure(Outcome.InvalidRequest, CoreFinanceErrorCodes.DebtTransactionAmountMismatch, CoreFinanceMessages.DebtTransactionAmountMismatch));
+            return DebtIntegrationResult<T>.Failure(Outcome.InvalidRequest, CoreFinanceErrorCodes.DebtTransactionAmountMismatch, CoreFinanceMessages.DebtTransactionAmountMismatch);
         // Ignore only the soft-delete filter: a deleted period still reserves its transaction; the owner predicate remains.
         if (existing.DebtLinkId != null || await Installments.GetNoTrackingEntities().IgnoreQueryFilters()
                 .AnyAsync(i => i.ActualTransactionId == existing.Id, cancellationToken))
-            return (null, DebtIntegrationResult<T>.Failure(Outcome.Conflict, CoreFinanceErrorCodes.AlreadyLinked, CoreFinanceMessages.DebtTransactionAlreadyLinked));
-
-        // Marked before the row changes: saving the mark would otherwise save the link with it.
-        await writeGuard.LockAccountsAsync([existing.AccountId], cancellationToken);
-        await writeGuard.MarkForRecalculationAsync(existing.AccountId, existing.TransactionDate, cancellationToken);
-        Link(existing, movement);
-        existing.Stamp();
-        return (existing, null);
+            return DebtIntegrationResult<T>.Failure(Outcome.Conflict, CoreFinanceErrorCodes.AlreadyLinked, CoreFinanceMessages.DebtTransactionAlreadyLinked);
+        return null;
     }
 
     private async Task<Transaction> CreateAsync(DebtMovement movement, Account account, CancellationToken cancellationToken)

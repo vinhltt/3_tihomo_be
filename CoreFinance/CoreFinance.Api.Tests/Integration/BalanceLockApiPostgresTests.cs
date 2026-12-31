@@ -591,20 +591,56 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    ///     (EN) Unlock without a transaction (no body, an empty body named as JSON, an empty form, or a URL encoded or
-    ///     multipart form without the field) frees every row and clears the marker whatever the state of the
-    ///     recalculation; on an account with nothing locked it succeeds and writes nothing.<br />
-    ///     (VI) Unlock không gửi giao dịch (không body, body rỗng khai là JSON, form rỗng, hoặc form URL encoded hay
-    ///     multipart không có field đó) mở mọi dòng và xóa mốc dù việc tính lại ở trạng thái nào; với account chưa khóa gì
-    ///     thì thành công và không ghi gì.
+    ///     (EN) A valid transactionId in the form moves the marker although the request also has another field, a query
+    ///     string, or another transactionId on the query string.<br />
+    ///     (VI) transactionId hợp lệ trong form dời mốc dù yêu cầu còn có trường khác, query string, hoặc một
+    ///     transactionId khác trên query string.
+    /// </summary>
+    [Fact]
+    public async Task Unlock_Should_Move_The_Marker_With_A_Transaction_Next_To_Other_Data()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("lock-api-extra");
+        var ledger = await SeedAsync(fixture, clock, api);
+        await LockThroughAsync(api, ledger.Account, ledger.Rows[4]);
+        (string Query, int Marker, bool ExtraField)[] requests =
+        [
+            ("", 3, true),
+            ("?_=1", 2, false),
+            ($"?transactionId={ledger.Rows[0]}", 1, false)
+        ];
+
+        foreach (var (query, marker, extraField) in requests)
+        {
+            var form = Field("transactionId", ledger.Rows[marker].ToString());
+            if (extraField) form["note"] = "unlock";
+
+            // Act
+            var reply = await SendAsync(api.PostFormAsync(UnlockRoute(ledger.Account) + query, form));
+
+            // Assert
+            reply.Status.Should().Be(HttpStatusCode.OK, reply.Body);
+            AssertDetail(reply.Body, ledger, marker);
+            await AssertLockedAsync(fixture, ledger, marker + 1);
+        }
+    }
+
+    /// <summary>
+    ///     (EN) Unlock of everything takes a request without a query string that has no body, an empty body named as JSON,
+    ///     or a URL encoded or multipart form without fields and files. It frees every row and clears the marker whatever
+    ///     the state of the recalculation; on an account with nothing locked it succeeds and writes nothing.<br />
+    ///     (VI) Mở toàn bộ nhận yêu cầu không có query string và không có body, body rỗng khai là JSON, hoặc form URL
+    ///     encoded hay multipart không có trường và file nào. Mọi dòng được mở và mốc bị xóa dù việc tính lại ở trạng thái
+    ///     nào; với account chưa khóa gì thì thành công và không ghi gì.
     /// </summary>
     /// <param name="body">(EN) What is sent.<br />(VI) Nội dung gửi lên.</param>
     /// <param name="mark">(EN) The state of the recalculation.<br />(VI) Trạng thái tính lại.</param>
     [Theory]
     [InlineData("none", BalanceRecalculationStatus.Pending)]
     [InlineData("empty-form", BalanceRecalculationStatus.Error)]
-    [InlineData("form-without-field", BalanceRecalculationStatus.Pending)]
-    [InlineData("multipart-without-field", BalanceRecalculationStatus.Error)]
+    [InlineData("empty-multipart", BalanceRecalculationStatus.Error)]
     [InlineData("empty-json", BalanceRecalculationStatus.Pending)]
     public async Task Unlock_Should_Free_Every_Row_Without_A_Transaction(string body,
         BalanceRecalculationStatus mark)
@@ -623,8 +659,8 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
             {
                 "none" => null,
                 "empty-form" => new FormUrlEncodedContent(new Dictionary<string, string>()),
-                "form-without-field" => new FormUrlEncodedContent(Field("note", "unlock all")),
-                "multipart-without-field" => new MultipartFormDataContent { { new StringContent("unlock all"), "note" } },
+                // What a browser sends for an empty FormData: only the closing boundary.
+                "empty-multipart" => Typed("--empty--\r\n", "multipart/form-data; boundary=empty"),
                 "empty-json" => new StringContent("", Encoding.UTF8, "application/json"),
                 _ => throw new ArgumentOutOfRangeException(nameof(body), body, null)
             }));
@@ -650,93 +686,88 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    ///     (EN) A transactionId that is sent but is empty or only whitespace, in a URL encoded or a multipart form, is 400
-    ///     with a validation problem on transactionId and unlocks nothing; a missing account gets the same answer.<br />
-    ///     (VI) transactionId có gửi nhưng trống hoặc chỉ có khoảng trắng, trong form URL encoded hoặc multipart, trả 400
-    ///     với validation problem trên transactionId và không mở gì; account không tồn tại cũng trả như vậy.
+    ///     (EN) A request that sends data but no valid transactionId in a form is 400 with a validation problem on
+    ///     transactionId only and unlocks nothing; a missing account gets the same answer. Covered: a blank value, a
+    ///     misspelled or unrelated field, a file alone, JSON sent with the form content type, a query string with or
+    ///     without an empty form, and a body that is not a form.<br />
+    ///     (VI) Yêu cầu có gửi dữ liệu nhưng không có transactionId hợp lệ trong form trả 400 với validation problem chỉ
+    ///     trên transactionId và không mở gì; account không tồn tại cũng trả như vậy. Gồm: giá trị trống, trường sai tên
+    ///     hoặc không liên quan, chỉ có file, JSON gửi kèm content type của form, query string có hoặc không kèm form rỗng,
+    ///     và body không phải form.
     /// </summary>
-    /// <param name="field">(EN) The name of the field as sent.<br />(VI) Tên field như khi gửi.</param>
-    /// <param name="value">(EN) The blank value.<br />(VI) Giá trị trống.</param>
-    /// <param name="multipart">(EN) Sends a multipart form.<br />(VI) Gửi form multipart.</param>
+    /// <param name="sent">(EN) What is sent.<br />(VI) Nội dung gửi lên.</param>
     [Theory]
-    [InlineData("transactionId", "", false)]
-    [InlineData("transactionId", "   ", false)]
-    [InlineData("transactionId", "\t\r\n", false)]
-    [InlineData("TransactionId", "", false)]
-    [InlineData("transactionId", "", true)]
-    [InlineData("transactionId", "   ", true)]
-    public async Task Unlock_Should_Answer_400_And_Free_Nothing_For_A_Blank_Transaction(string field, string value,
-        bool multipart)
-    {
-        // Arrange
-        var clock = new TestClock();
-        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
-        var http = NewClient(fixture);
-        using var api = BackendFinanceClient.Authenticate(http, await fixture.LoginTokenAsync("lock-api-blank"));
-        var ledger = await SeedAsync(fixture, clock, api);
-        await LockThroughAsync(api, ledger.Account, ledger.Rows[4]);
-        var before = await ScalarAsync(fixture, SnapshotSql);
-
-        HttpContent Form() => multipart
-            ? new MultipartFormDataContent { { new StringContent(value), field } }
-            : new FormUrlEncodedContent(Field(field, value));
-
-        // Act
-        var reply = await SendAsync(http.PostAsync(UnlockRoute(ledger.Account), Form()));
-        var missing = await SendAsync(http.PostAsync(UnlockRoute(Guid.NewGuid()), Form()));
-
-        // Assert
-        foreach (var refused in new[] { reply, missing })
-            AssertValidationProblem(refused).Should().ContainSingle()
-                .Which.Should().BeEquivalentTo("transactionId");
-        (await ScalarAsync(fixture, SnapshotSql)).Should().Be(before);
-        await AssertLockedAsync(fixture, ledger, 5);
-    }
-
-    /// <summary>
-    ///     (EN) A body with content that is not a form (JSON with a known or an unknown length, plain text, or no content
-    ///     type) is 400 with a validation problem and unlocks nothing; a missing account gets the same status.<br />
-    ///     (VI) Body có nội dung mà không phải form (JSON biết hoặc không biết trước độ dài, văn bản thuần, hoặc không có
-    ///     content type) trả 400 với validation problem và không mở gì; account không tồn tại cũng trả cùng mã.
-    /// </summary>
-    /// <param name="body">(EN) What is sent.<br />(VI) Nội dung gửi lên.</param>
-    [Theory]
+    [InlineData("blank")]
+    [InlineData("blank-spaces")]
+    [InlineData("blank-control-characters")]
+    [InlineData("blank-other-casing")]
+    [InlineData("blank-multipart")]
+    [InlineData("blank-spaces-multipart")]
+    [InlineData("misspelled-field")]
+    [InlineData("misspelled-field-multipart")]
+    [InlineData("unrelated-field")]
+    [InlineData("file-only")]
+    [InlineData("json-as-form")]
+    [InlineData("query-transaction")]
+    [InlineData("query-transaction-empty-form")]
+    [InlineData("query-other")]
     [InlineData("json")]
     [InlineData("json-empty-object")]
     [InlineData("json-without-length")]
     [InlineData("text")]
     [InlineData("no-content-type")]
-    public async Task Unlock_Should_Answer_400_And_Free_Nothing_For_A_Body_That_Is_Not_A_Form(string body)
+    public async Task Unlock_Should_Answer_400_And_Free_Nothing_For_Data_Without_A_Transaction(string sent)
     {
         // Arrange
         var clock = new TestClock();
         await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
         var http = NewClient(fixture);
-        using var api = BackendFinanceClient.Authenticate(http, await fixture.LoginTokenAsync("lock-api-body"));
+        using var api = BackendFinanceClient.Authenticate(http, await fixture.LoginTokenAsync("lock-api-refused"));
         var ledger = await SeedAsync(fixture, clock, api);
         await LockThroughAsync(api, ledger.Account, ledger.Rows[4]);
         var before = await ScalarAsync(fixture, SnapshotSql);
         // A client that sends this wants the marker back on row 1, not everything unlocked.
-        var request = new { transactionId = ledger.Rows[1] };
-
-        HttpContent Content() => body switch
+        var id = ledger.Rows[1].ToString();
+        var json = JsonSerializer.Serialize(new { transactionId = id });
+        var query = sent switch
         {
-            "json" => new StringContent(JsonSerializer.Serialize(request), Encoding.UTF8, "application/json"),
-            "json-empty-object" => new StringContent("{}", Encoding.UTF8, "application/json"),
+            "query-transaction" or "query-transaction-empty-form" => $"?transactionId={id}",
+            "query-other" => "?_=1",
+            _ => ""
+        };
+
+        HttpContent? Content() => sent switch
+        {
+            "blank" => new FormUrlEncodedContent(Field("transactionId", "")),
+            "blank-spaces" => new FormUrlEncodedContent(Field("transactionId", "   ")),
+            "blank-control-characters" => new FormUrlEncodedContent(Field("transactionId", "\t\r\n")),
+            "blank-other-casing" => new FormUrlEncodedContent(Field("TransactionId", "")),
+            "blank-multipart" => new MultipartFormDataContent { { new StringContent(""), "transactionId" } },
+            "blank-spaces-multipart" => new MultipartFormDataContent { { new StringContent("   "), "transactionId" } },
+            "misspelled-field" => new FormUrlEncodedContent(Field("transaction_id", id)),
+            "misspelled-field-multipart" => new MultipartFormDataContent { { new StringContent(id), "transactionIds" } },
+            "unrelated-field" => new FormUrlEncodedContent(Field("note", "unlock all")),
+            "file-only" => new MultipartFormDataContent { { new StringContent(id), "file", "unlock.txt" } },
+            "json-as-form" => Typed(json, "application/x-www-form-urlencoded"),
+            "query-transaction" or "query-other" => null,
+            "query-transaction-empty-form" => new FormUrlEncodedContent(new Dictionary<string, string>()),
+            "json" => Typed(json, "application/json"),
+            "json-empty-object" => Typed("{}", "application/json"),
             // JsonContent does not announce its length, like PostAsJsonAsync.
-            "json-without-length" => JsonContent.Create(request),
-            "text" => new StringContent($"transactionId={ledger.Rows[1]}", Encoding.UTF8, "text/plain"),
-            "no-content-type" => new ByteArrayContent(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request))),
-            _ => throw new ArgumentOutOfRangeException(nameof(body), body, null)
+            "json-without-length" => JsonContent.Create(new { transactionId = id }),
+            "text" => Typed($"transactionId={id}", "text/plain"),
+            "no-content-type" => new ByteArrayContent(Encoding.UTF8.GetBytes(json)),
+            _ => throw new ArgumentOutOfRangeException(nameof(sent), sent, null)
         };
 
         // Act
-        var reply = await SendAsync(http.PostAsync(UnlockRoute(ledger.Account), Content()));
-        var missing = await SendAsync(http.PostAsync(UnlockRoute(Guid.NewGuid()), Content()));
+        var reply = await SendAsync(http.PostAsync(UnlockRoute(ledger.Account) + query, Content()));
+        var missing = await SendAsync(http.PostAsync(UnlockRoute(Guid.NewGuid()) + query, Content()));
 
         // Assert
-        AssertValidationProblem(reply).Should().NotBeEmpty();
-        AssertValidationProblem(missing).Should().NotBeEmpty();
+        foreach (var refused in new[] { reply, missing })
+            AssertValidationProblem(refused).Should().ContainSingle()
+                .Which.Should().BeEquivalentTo("transactionId");
         (await ScalarAsync(fixture, SnapshotSql)).Should().Be(before);
         await AssertLockedAsync(fixture, ledger, 5);
     }
@@ -1099,6 +1130,14 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
 
     private static Dictionary<string, string> Field(string name, string? value) =>
         value == null ? new Dictionary<string, string>() : new Dictionary<string, string> { [name] = value };
+
+    // A body with exactly this content type, without the charset that StringContent adds.
+    private static ByteArrayContent Typed(string body, string contentType)
+    {
+        var content = new ByteArrayContent(Encoding.UTF8.GetBytes(body));
+        content.Headers.TryAddWithoutValidation("Content-Type", contentType).Should().BeTrue();
+        return content;
+    }
 
     // Locks to the row with the version a client reads just before, and requires success.
     private static async Task<string> LockThroughAsync(BackendFinanceClient api, Guid accountId, Guid transactionId)
