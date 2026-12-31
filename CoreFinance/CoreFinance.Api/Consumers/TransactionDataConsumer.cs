@@ -1,6 +1,9 @@
+using CoreFinance.Api.Configuration;
 using CoreFinance.Api.Middleware;
 using CoreFinance.Contracts.Messages;
+using CoreFinance.Domain.Constants;
 using MassTransit;
+using Microsoft.Extensions.Options;
 using SerilogContext = Serilog.Context;
 
 namespace CoreFinance.Api.Consumers;
@@ -9,7 +12,10 @@ namespace CoreFinance.Api.Consumers;
 ///     Consumer for handling transaction data uploaded from Excel files
 ///     Consumer để xử lý dữ liệu transaction upload từ Excel files
 /// </summary>
-public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
+public class TransactionDataConsumer(
+    ILogger<TransactionDataConsumer> logger,
+    IOptions<ImportPersistenceSettings> importPersistence,
+    ImportBatchProcessor importBatchProcessor)
     : IConsumer<UploadTransactionDataMessage>
 {
     /// <summary>
@@ -26,6 +32,13 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
         using (SerilogContext.LogContext.PushProperty("MessageType", nameof(UploadTransactionDataMessage)))
         using (SerilogContext.LogContext.PushProperty("ConsumerType", nameof(TransactionDataConsumer)))
         {
+            // A message with neither AccountId nor BatchId only extracts, with or without OwnerId.
+            if (importPersistence.Value.Enabled && (message.AccountId != null || message.BatchId != null))
+            {
+                await PersistAsync(context);
+                return;
+            }
+
             logger.LogInformation(
                 "Message received - CorrelationId: {CorrelationId}, TransactionCount: {Count}, ReceivedAt: {ReceivedAt}",
                 message.CorrelationId, message.TransactionData.Count, startTime);
@@ -52,6 +65,73 @@ public class TransactionDataConsumer(ILogger<TransactionDataConsumer> logger)
                     message.CorrelationId, duration.TotalMilliseconds, ex.GetErrorType(), ex.StackTrace);
                 throw;
             }
+        }
+    }
+
+    /// <summary>
+    ///     (EN) Writes the batch of the message and answers the sender once: with the number of rows, or with the code of
+    ///     the refusal when it is final or the last retry failed.<br />
+    ///     (VI) Ghi lô của message và trả lời bên gửi một lần: số dòng, hoặc mã lỗi khi bị từ chối hẳn hay lần thử cuối
+    ///     cũng lỗi.
+    /// </summary>
+    private async Task PersistAsync(ConsumeContext<UploadTransactionDataMessage> context)
+    {
+        var message = context.Message;
+        var result = new TransactionProcessedMessage
+        {
+            CorrelationId = message.CorrelationId,
+            BatchId = message.BatchId,
+            RunId = message.RunId
+        };
+
+        try
+        {
+            result.ProcessedCount = await importBatchProcessor.ProcessAsync(message, context.CancellationToken);
+            result.Success = true;
+        }
+        catch (ImportBatchException refusal)
+        {
+            var isFinal = !refusal.IsTransient ||
+                          context.GetRetryAttempt() >= TransactionDataConsumerDefinition.RetryLimit;
+            logger.Log(isFinal ? LogLevel.Error : LogLevel.Warning,
+                "Import batch not written - CorrelationId: {CorrelationId}, Code: {Code}, ErrorType: {ErrorType}, RowIndexes: {RowIndexes}",
+                message.CorrelationId, refusal.Code, refusal.ErrorType, refusal.RowIndexes);
+            if (isFinal)
+            {
+                result.FailedCount = message.TransactionData?.Count ?? 0;
+                result.ErrorCode = refusal.Code;
+                result.Errors = [refusal.Code];
+                result.FailedRowIndexes = [.. refusal.RowIndexes];
+                await PublishResultAsync(context, result,
+                    new ImportBatchException(refusal.Code, refusal.RowIndexes, true));
+            }
+
+            throw;
+        }
+
+        // The batch is committed: a retry finds it under its BatchId and only publishes the result again.
+        await PublishResultAsync(context, result,
+            new ImportBatchException(CoreFinanceErrorCodes.PersistenceError, [], true));
+        logger.LogInformation(
+            "Import batch written - CorrelationId: {CorrelationId}, ProcessedCount: {ProcessedCount}",
+            message.CorrelationId, result.ProcessedCount);
+    }
+
+    // A lost broker is transient: the message is tried again, and the error queue keeps a code and not the publish error.
+    private async Task PublishResultAsync(ConsumeContext<UploadTransactionDataMessage> context,
+        TransactionProcessedMessage result, ImportBatchException publishFailure)
+    {
+        result.ProcessedAt = DateTime.UtcNow;
+        try
+        {
+            await context.Publish(result);
+        }
+        catch (Exception exception) when (!context.CancellationToken.IsCancellationRequested)
+        {
+            logger.LogError(
+                "Import result not published - CorrelationId: {CorrelationId}, Code: {Code}, ErrorType: {ErrorType}",
+                result.CorrelationId, publishFailure.Code, exception.GetErrorType());
+            throw publishFailure;
         }
     }
 

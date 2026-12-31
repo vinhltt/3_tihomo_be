@@ -1,4 +1,5 @@
 using Microsoft.AspNetCore.Mvc;
+using ExcelApi.Middleware;
 using ExcelApi.Services;
 using Swashbuckle.AspNetCore.Annotations;
 
@@ -23,6 +24,7 @@ namespace ExcelApi.Controllers
         /// <param name="file">Excel file to process and publish to message queue</param>
         /// <returns>Processing result với correlation ID</returns>
         [HttpPost("upload-and-publish")]
+        [DevelopmentOnly]
         [SwaggerOperation(
             Summary = "Upload Excel file and publish to message queue",
             Description = "Processes Excel file and publishes TransactionBatchInitiated message to RabbitMQ for CoreFinance consumption",
@@ -127,6 +129,7 @@ namespace ExcelApi.Controllers
         /// </summary>
         /// <returns>Message publishing result với correlation ID</returns>
         [HttpPost("test-batch-message")]
+        [DevelopmentOnly]
         [SwaggerOperation(
             Summary = "Test publish TransactionBatchInitiated message",
             Description = "Publishes test TransactionBatchInitiated message với sample data để test distributed tracing",

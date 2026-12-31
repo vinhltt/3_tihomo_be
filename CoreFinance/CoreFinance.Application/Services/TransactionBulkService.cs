@@ -77,7 +77,7 @@ public class TransactionBulkService(
             requestHash = HashOf(request);
             var record = await unitOfWork.Repository<IdempotencyRecord, Guid>().GetNoTrackingEntities()
                 .SingleOrDefaultAsync(candidate =>
-                    candidate.Source == IdempotencySource.Api && candidate.IdempotencyKey == key);
+                    candidate.Source == request.Source && candidate.IdempotencyKey == key);
             if (record != null)
             {
                 // A value that could not be read left its field empty, so the hash alone could match by mistake.
@@ -112,7 +112,7 @@ public class TransactionBulkService(
         if (request.IdempotencyKey != null)
             await unitOfWork.Repository<IdempotencyRecord, Guid>().CreateAsync(new IdempotencyRecord
             {
-                Source = IdempotencySource.Api,
+                Source = request.Source,
                 IdempotencyKey = request.IdempotencyKey,
                 AccountId = accountId,
                 RequestHash = requestHash!,

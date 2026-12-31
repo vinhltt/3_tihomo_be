@@ -1,3 +1,4 @@
+using ExcelApi.Middleware;
 using ExcelApi.Models;
 using ExcelApi.Services;
 using Microsoft.AspNetCore.Mvc;
@@ -118,6 +119,7 @@ public class ExcelController(IExcelProcessingService excelProcessingService) : C
     /// </summary>
     /// <returns>Test result với correlation ID</returns>
     [HttpPost("test-distributed-tracing")]
+    [DevelopmentOnly]
     [SwaggerOperation(
         Summary = "Test distributed tracing",
         Description = "Publishes test message để test distributed tracing flow ExcelApi → CoreFinance",
