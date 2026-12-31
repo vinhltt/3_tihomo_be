@@ -10,6 +10,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
+using OpenTelemetry.Trace;
 using Tests.Shared.Helpers;
 
 namespace CoreFinance.Api.Tests.Integration;
@@ -280,9 +281,6 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
         var factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
         {
             builder.UseEnvironment("Testing");
-            // Program reads this before ConfigureAppConfiguration applies. Every live host prints every span of the process
-            // to the console, and the runner keeps that output in memory until the TRX logger fails.
-            builder.UseSetting("OtelSettings:TracesSamplerArg", "0");
             builder.ConfigureAppConfiguration((_, configuration) =>
                 configuration.AddInMemoryCollection(new Dictionary<string, string?>
                 {
@@ -303,6 +301,9 @@ internal sealed class Thm3PostgresFixture : IAsyncDisposable
                 }));
             builder.ConfigureServices(services =>
             {
+                // Every live host prints every span of the process to the console, and the runner keeps that output in memory
+                // until the TRX logger fails. A sampler does not stop it: a span that one host records is printed by all.
+                services.RemoveAll<TracerProvider>();
                 // Testing skips the production DbContext registration, not its repositories, UOW or services.
                 services.AddDbContext<CoreFinanceDbContext>(options => options
                     .UseNpgsql(ConnectionString)

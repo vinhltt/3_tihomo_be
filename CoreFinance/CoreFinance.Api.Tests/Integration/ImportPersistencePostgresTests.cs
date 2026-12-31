@@ -21,6 +21,7 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.DependencyInjection.Extensions;
 using Npgsql;
+using OpenTelemetry.Trace;
 using RabbitMQ.Client;
 using RabbitMQ.Client.Exceptions;
 using Tests.Shared.Helpers;
@@ -1484,7 +1485,6 @@ public sealed class ImportPersistencePostgresTests(
             _factory = new WebApplicationFactory<Program>().WithWebHostBuilder(builder =>
             {
                 builder.UseEnvironment("Testing");
-                builder.UseSetting("OtelSettings:TracesSamplerArg", "0");
                 builder.UseSetting("RecurringGeneration:Enabled", "false");
                 builder.UseSetting("BalanceRecalculation:Enabled", "false");
                 if (enabled is { } value) builder.UseSetting("ImportPersistence:Enabled", value.ToString());
@@ -1504,6 +1504,8 @@ public sealed class ImportPersistencePostgresTests(
                         .UseNpgsql(connectionString).UseSnakeCaseNamingConvention());
                     // The test starts and stops the bus once, see BrokerReleaseGateTests.
                     services.RemoveMassTransitHostedService();
+                    // See Thm3PostgresFixture.
+                    services.RemoveAll<TracerProvider>();
                     services.Replace(ServiceDescriptor.Singleton<IEndpointNameFormatter>(
                         new KebabCaseEndpointNameFormatter(prefix, false)));
                     services.AddSingleton<IConfigureReceiveEndpoint>(_endpoints);
