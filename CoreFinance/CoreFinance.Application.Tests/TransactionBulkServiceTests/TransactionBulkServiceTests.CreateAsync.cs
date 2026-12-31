@@ -460,6 +460,52 @@ public partial class TransactionBulkServiceTests
         harness.Steps.Should().EndWith("rollback").And.NotContain("commit");
     }
 
+    /// <summary>
+    ///     (EN) The recorded hash of a fixed batch, one row with every hashed field and one with only the required ones,
+    ///     is the SHA-256 of its hand-written JSON.<br />
+    ///     (VI) Hash được ghi của một lô cố định, một dòng điền mọi trường được tính và một dòng chỉ có trường bắt buộc,
+    ///     đúng bằng SHA-256 của JSON viết tay.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_ShouldRecordTheSameContentHash_WhenBatchIsFixed()
+    {
+        // Arrange
+        var harness = new Harness(accountId: Guid.Parse("01950000-0000-7000-8000-00000000000a"));
+        var full = new TransactionCreateRequest
+        {
+            AccountId = harness.AccountId,
+            TransactionDate = new DateTime(2026, 3, 10, 9, 5, 7, 250),
+            RevenueAmount = 1500.50m,
+            SpentAmount = 20.25m,
+            Description = "Ăn trưa",
+            BalanceManual = 3000.00m,
+            BalanceBank = -4000.10m,
+            AvailableLimit = 5000.75m,
+            AvailableLimitCompare = 6000m,
+            TransactionCode = "TX-001",
+            SyncMisa = true,
+            SyncSms = false,
+            Vn = true,
+            CategorySummary = "Food",
+            Note = "With the team",
+            ImportFrom = "bank.csv",
+            IncreaseCreditLimit = 700.70m,
+            UsedPercent = 12.50m,
+            CategoryType = CategoryType.Fee,
+            Group = "Daily"
+        };
+        var minimal = new TransactionCreateRequest { TransactionDate = new DateTime(2026, 3, 11) };
+
+        // Act
+        await harness.Service(_mapper).CreateAsync(harness.KeyedBatch(full, minimal));
+
+        // Assert
+        // Key records are kept with no expiry. Red means stored hashes no longer match, so a valid resend of an earlier
+        // batch would get 409. Keep the hashed content as it was; do not just update this literal.
+        harness.Records.Should().ContainSingle().Which.RequestHash.Should()
+            .Be("d8edb8275445216ec581fdc6cfa8fb99cc066c4547ec9e63d92991ab61c86a27");
+    }
+
     private const string Key = "01950000-0000-7000-8000-000000000001";
 
     private static DbUpdateException SaveFailure(string sqlState, string constraint) => new("The save failed.",
@@ -475,8 +521,9 @@ public partial class TransactionBulkServiceTests
         private readonly Mock<IDbContextTransaction> _transaction = new();
         private readonly List<Transaction> _existing = [];
 
-        public Harness(DateOnly? initDate = null)
+        public Harness(DateOnly? initDate = null, Guid? accountId = null)
         {
+            AccountId = accountId ?? Guid.CreateVersion7();
             InitDate = initDate;
             var records = new Mock<IBaseRepository<IdempotencyRecord, Guid>>();
             records.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<IdempotencyRecord, object>>[]>()))
@@ -543,7 +590,7 @@ public partial class TransactionBulkServiceTests
                 .Returns(Task.CompletedTask);
         }
 
-        public Guid AccountId { get; } = Guid.CreateVersion7();
+        public Guid AccountId { get; }
         public Mock<IBaseRepository<Transaction, Guid>> Transactions { get; } = new();
         public List<string> Steps { get; } = [];
         public List<Transaction> Created { get; } = [];
