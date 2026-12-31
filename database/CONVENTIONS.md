@@ -74,6 +74,23 @@ schema without any Down being run. Down is a separate, approved operation (below
   blocker to hand to the data owner, never a reason to drop or relax the index.
 - Never rewrite generated ExpectedTransaction periods in a migration.
 - Never add a `CHECK` that existing live rows would violate.
+- Once a row of `transactions` is locked (`is_balance_locked`), the trigger `balance_lock_update` refuses an `UPDATE` that
+  changes any of its columns outside the allow-list, a new column included (SQLSTATE `BL001`), and the deploy stops. The
+  setting `corefinance.balance_lock` does not lift this. A migration that backfills such a column turns the trigger off
+  and on again inside the same migration, so both happen in one transaction:
+
+  ```csharp
+  migrationBuilder.Sql("""
+      ALTER TABLE transactions DISABLE TRIGGER balance_lock_update;
+      UPDATE transactions SET <new column> = <value>;
+      ALTER TABLE transactions ENABLE TRIGGER balance_lock_update;
+      """);
+  ```
+
+  Such a backfill never changes the amounts, balances, date, `no` or account of a locked row. Writes to `transactions`
+  wait until the migration commits, so keep it short. `ADD COLUMN ... DEFAULT` needs none of this.
+- The allow-list of `guard_transaction_balance_lock()` holds column names: a migration that renames or replaces one of
+  those columns also replaces the function.
 
 ## Transactions and `CREATE INDEX CONCURRENTLY`
 
@@ -108,6 +125,7 @@ Parallel deploys to one environment need no coordination: a second run waits for
 - [ ] New NOT NULL columns have a DEFAULT or a backfill; new unique indexes/FKs/CHECKs were checked against live data (read-only); no dedupe
 - [ ] No CREATE INDEX CONCURRENTLY
 - [ ] Core-finance binding rules kept (xmin, ux_expected_template_day, ux_expected_actual_transaction, generated periods)
+- [ ] A backfill of transactions works with locked rows (core-finance binding rules: balance_lock_update)
 - [ ] Each Down removes only what its Up created; a contract migration has the irreversible Down
 - [ ] "Down loses data" lines below filled in
 - [ ] bash database/migrate.sh update <db-key> passes on a local database
