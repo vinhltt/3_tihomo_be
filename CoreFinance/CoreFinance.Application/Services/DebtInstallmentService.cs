@@ -275,6 +275,10 @@ internal static class DebtWriteExtensions
         {
             return DebtIntegrationResult<T>.Failure(Outcome.Conflict, CoreFinanceErrorCodes.TransactionBeforeInitDate, ex.Message);
         }
+        catch (BalanceLockException ex)
+        {
+            return DebtIntegrationResult<T>.Failure(Outcome.Conflict, ex.Code, ex.Message);
+        }
         catch (ResourceLockTimeoutException)
         {
             // The caller treats a concurrency conflict as temporary, which a busy account is.

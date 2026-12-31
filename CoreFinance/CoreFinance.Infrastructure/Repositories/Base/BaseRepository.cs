@@ -269,7 +269,15 @@ public class BaseRepository<TEntity, TKey>(
 
         var predicate = Expression.Lambda<Func<TEntity, bool>>(predicateBody!, parameter);
 
-        return await Entities.Where(predicate).ExecuteDeleteAsync();
+        // Bypasses SaveChangesAsync, so the balance lock refusal is translated here too.
+        try
+        {
+            return await Entities.Where(predicate).ExecuteDeleteAsync();
+        }
+        catch (Exception exception) when (CoreFinanceDbContext.TranslateBalanceLock(exception) is { } refusal)
+        {
+            throw refusal;
+        }
     }
 
     /// <summary>

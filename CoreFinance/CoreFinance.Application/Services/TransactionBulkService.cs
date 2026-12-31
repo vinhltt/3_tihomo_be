@@ -99,9 +99,12 @@ public class TransactionBulkService(
             if (!nextNumbers.TryGetValue(day, out var number))
                 number = await writeGuard.NextNoAsync(accountId, entity.TransactionDate);
             entity.No = number;
+            // The id is the last part of the position, so it is set before the position is checked.
+            entity.Id = Guid.CreateVersion7();
             nextNumbers[day] = number + 1;
         }
 
+        await writeGuard.EnsureRowsAfterLockAsync(account, entities);
         await unitOfWork.Repository<Transaction, Guid>().CreateAsync(entities);
         await writeGuard.MarkForRecalculationAsync(accountId, entities.Min(entity => entity.TransactionDate));
 

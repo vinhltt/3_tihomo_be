@@ -92,6 +92,9 @@ public class TransactionService(
     /// <exception cref="TransactionBeforeInitDateException">
     ///     (EN) The date is before the account's InitDate.<br />(VI) Ngày trước InitDate của account.
     /// </exception>
+    /// <exception cref="BalanceLockException">
+    ///     (EN) The position is in the locked region.<br />(VI) Vị trí nằm trong đoạn khóa.
+    /// </exception>
     /// <exception cref="ResourceLockTimeoutException">
     ///     (EN) The account is busy.<br />(VI) Account đang bận.
     /// </exception>
@@ -109,7 +112,10 @@ public class TransactionService(
         TransactionWriteGuard.EnsureNotBeforeInitDate(account, request.TransactionDate);
 
         var entity = Mapper.Map<Transaction>(request);
+        // The id is the last part of the position, so it is set before the position is checked.
+        entity.Id = Guid.CreateVersion7();
         entity.No ??= await writeGuard.NextNoAsync(request.AccountId, request.TransactionDate);
+        await writeGuard.EnsureAfterLockAsync(entity.AccountId, entity.TransactionDate, entity.No, entity.Id);
 
         await _unitOfWork.Repository<Transaction, Guid>().CreateAsync(entity);
         await _unitOfWork.SaveChangesAsync();
@@ -121,13 +127,15 @@ public class TransactionService(
     /// <inheritdoc />
     /// <remarks>
     ///     (EN) Checks run in this order: the transaction and the target account belong to the owner, the request is valid,
-    ///     the debt lock, then InitDate when the account or the business day changes. Both accounts are locked. A request
+    ///     the debt lock, then InitDate when the account or the business day changes, then the balance lock of the old and
+    ///     the new position when the account, date or No changes. Both accounts are locked. A request
     ///     without No keeps the stored one. A transaction that holds a debt link rejects a different amount, account or
     ///     date and any deleted marker; its other fields stay editable. Every transaction keeps its stored owner; an owner
     ///     in the request is ignored. A transaction may stay on its account after that account is soft deleted, and that
     ///     account's InitDate still applies; a move needs an account that is not deleted.<br />
     ///     (VI) Thứ tự kiểm: giao dịch và account đích thuộc owner, request hợp lệ, khóa nợ, rồi InitDate khi đổi account
-    ///     hoặc ngày nghiệp vụ. Cả hai account được khóa. Request không gửi No thì giữ No đang lưu. Giao dịch đang giữ liên
+    ///     hoặc ngày nghiệp vụ, rồi đoạn khóa của vị trí cũ và mới khi đổi account, ngày hoặc No. Cả hai account được
+    ///     khóa. Request không gửi No thì giữ No đang lưu. Giao dịch đang giữ liên
     ///     kết nợ từ chối số tiền, tài khoản hoặc ngày khác giá trị đang lưu và mọi dấu xóa; các trường còn lại vẫn sửa
     ///     được. Mọi giao dịch đều giữ owner đang lưu; owner trong request bị bỏ qua. Giao dịch được giữ nguyên account
     ///     sau khi account đó bị xóa mềm, và InitDate của account đó vẫn áp dụng; chuyển account thì account đích phải chưa
@@ -140,6 +148,10 @@ public class TransactionService(
     /// <exception cref="DebtLinkedTransactionLockedException">
     ///     (EN) The request changes a locked field of a debt-linked transaction; nothing is written.<br />
     ///     (VI) Request đổi trường bị khóa của giao dịch đang gắn nợ; không ghi gì.
+    /// </exception>
+    /// <exception cref="BalanceLockException">
+    ///     (EN) The old or the new position is in the locked region; nothing is written.<br />
+    ///     (VI) Vị trí cũ hoặc mới nằm trong đoạn khóa; không ghi gì.
     /// </exception>
     public override async Task<TransactionViewModel?> UpdateAsync(Guid id, TransactionUpdateRequest request)
     {
@@ -177,6 +189,13 @@ public class TransactionService(
             var (oldSpent, oldRevenue, oldNo) = (entity.SpentAmount, entity.RevenueAmount, entity.No);
             Mapper.Map(request, entity);
 
+            // Only a move is checked here: which columns a locked row may change is the rule of the trigger.
+            if (entity.AccountId != oldAccountId || entity.TransactionDate != oldDate || entity.No != oldNo)
+            {
+                await writeGuard.EnsureAfterLockAsync(oldAccountId, oldDate, oldNo, entity.Id);
+                await writeGuard.EnsureAfterLockAsync(entity.AccountId, entity.TransactionDate, entity.No, entity.Id);
+            }
+
             if (await _unitOfWork.Repository<Transaction, Guid>().UpdateAsync(entity) == 0)
                 throw new UpdateFailedException(CoreFinanceMessages.EntityUpdateFailed);
 
@@ -199,9 +218,9 @@ public class TransactionService(
     /// <inheritdoc />
     /// <remarks>
     ///     (EN) Reads the transaction within owner scope first, then deletes under its account lock; one that holds a debt
-    ///     link is never deleted.<br />
+    ///     link or is in the locked region is never deleted.<br />
     ///     (VI) Đọc giao dịch trong phạm vi owner trước, rồi xóa dưới khóa account của nó; giao dịch đang giữ liên kết nợ
-    ///     không bao giờ bị xóa.
+    ///     hoặc nằm trong đoạn khóa không bao giờ bị xóa.
     /// </remarks>
     /// <exception cref="EntityNotFoundException">
     ///     (EN) The transaction is missing or outside owner scope.<br />
@@ -211,12 +230,16 @@ public class TransactionService(
     ///     (EN) The transaction holds a debt link.<br />
     ///     (VI) Giao dịch đang giữ liên kết nợ.
     /// </exception>
+    /// <exception cref="BalanceLockException">
+    ///     (EN) The transaction is in the locked region.<br />(VI) Giao dịch nằm trong đoạn khóa.
+    /// </exception>
     public override Task<int?> DeleteSoftAsync(Guid id) => InTransactionAsync(async () =>
     {
         var entity = await _unitOfWork.Repository<Transaction, Guid>().GetByIdAsync(id)
                      ?? throw new EntityNotFoundException(string.Format(CoreFinanceMessages.EntityNotFoundFormat, id));
         ThrowIfDebtLinked(entity);
         await writeGuard.LockAccountsAsync([entity.AccountId]);
+        await writeGuard.EnsureAfterLockAsync(entity.AccountId, entity.TransactionDate, entity.No, entity.Id);
         var affected = await base.DeleteSoftAsync(id);
         await writeGuard.MarkForRecalculationAsync(entity.AccountId, entity.TransactionDate);
         return affected;
@@ -225,13 +248,16 @@ public class TransactionService(
     /// <inheritdoc />
     /// <remarks>
     ///     (EN) Reads the transaction within owner scope first: returns 0 when it is missing or foreign, and never deletes
-    ///     one that holds a debt link. It deletes under the account lock.<br />
+    ///     one that holds a debt link or is in the locked region. It deletes under the account lock.<br />
     ///     (VI) Đọc giao dịch trong phạm vi owner trước: trả 0 khi không tồn tại hoặc khác owner, và không bao giờ xóa giao
-    ///     dịch đang giữ liên kết nợ. Xóa dưới khóa account.
+    ///     dịch đang giữ liên kết nợ hoặc nằm trong đoạn khóa. Xóa dưới khóa account.
     /// </remarks>
     /// <exception cref="DebtLinkedTransactionLockedException">
     ///     (EN) The transaction holds a debt link.<br />
     ///     (VI) Giao dịch đang giữ liên kết nợ.
+    /// </exception>
+    /// <exception cref="BalanceLockException">
+    ///     (EN) The transaction is in the locked region.<br />(VI) Giao dịch nằm trong đoạn khóa.
     /// </exception>
     public override Task<int?> DeleteHardAsync(Guid id) => InTransactionAsync<int?>(async () =>
     {
@@ -240,6 +266,7 @@ public class TransactionService(
             return 0;
         ThrowIfDebtLinked(entity);
         await writeGuard.LockAccountsAsync([entity.AccountId]);
+        await writeGuard.EnsureAfterLockAsync(entity.AccountId, entity.TransactionDate, entity.No, entity.Id);
         var affected = await base.DeleteHardAsync(id);
         await writeGuard.MarkForRecalculationAsync(entity.AccountId, entity.TransactionDate);
         return affected;

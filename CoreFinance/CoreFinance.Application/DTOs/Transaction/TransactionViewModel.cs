@@ -176,4 +176,16 @@ public class TransactionViewModel : BaseViewModel<Guid>
     ///     Cho biết liên kết nợ có bị khóa vĩnh viễn hay không; null khi giao dịch không có khoản nợ liên quan. (VI)
     /// </summary>
     public bool? DebtLinkPermanent { get; set; }
+
+    /// <summary>
+    ///     Indicates if the transaction is in the locked region of its account. (EN)<br />
+    ///     Cho biết giao dịch có nằm trong đoạn đã khóa của account hay không. (VI)
+    /// </summary>
+    public bool IsBalanceLocked { get; set; }
+
+    /// <summary>
+    ///     The version of the row, sent back unchanged to lock to this transaction. (EN)<br />
+    ///     Phiên bản của dòng, gửi lại nguyên văn để khóa tới giao dịch này. (VI)
+    /// </summary>
+    public string Version { get; set; } = string.Empty;
 }

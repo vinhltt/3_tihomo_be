@@ -1,15 +1,20 @@
 using Bogus;
 using CoreFinance.Application.DTOs.Account;
 using CoreFinance.Application.Services;
+using CoreFinance.Application.Validators;
 using CoreFinance.Domain.BaseRepositories;
+using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
 using CoreFinance.Domain.Enums;
 using CoreFinance.Domain.UnitOfWorks;
 using FluentAssertions;
 using Microsoft.EntityFrameworkCore.Storage;
 using Microsoft.Extensions.Logging;
+using MockQueryable;
 using Moq;
 using Shared.Contracts.Exceptions;
+using Shared.EntityFramework.BaseEfModels;
+using System.Linq.Expressions;
 
 namespace CoreFinance.Application.Tests.AccountServiceTests;
 
@@ -529,5 +534,172 @@ public partial class AccountServiceTests
         unitOfWorkMock.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(transactionMock.Object);
         var service = CreateService(_mapper, unitOfWorkMock.Object, new Mock<ILogger<AccountService>>().Object);
         return (service, repoMock, unitOfWorkMock, transactionMock);
+    }
+
+    // ------------------------------------------------------------------ balance lock
+
+    // An account that opens on 2026-01-01 with 100, with a marker transaction stored 2026-03-09 20:00 (business day
+    // 2026-03-10) when locked. Every way of reading either of them answers.
+    private sealed class LockedAccountHarness
+    {
+        private static readonly Guid MarkerId = Guid.Parse("80000000-0000-0000-0000-000000000000");
+
+        public LockedAccountHarness(bool locked)
+        {
+            var id = Guid.CreateVersion7();
+            Guid? markerId = locked ? MarkerId : null;
+            Account Stored() => new()
+            {
+                Id = id, Name = "Stored", Type = AccountType.Bank, Currency = "VND", InitialBalance = 100m,
+                InitDate = new DateOnly(2026, 1, 1), LastLockedTransactionId = markerId
+            };
+            var account = Stored();
+            SetupReads(Accounts, account, Stored);
+            Accounts.Setup(r => r.UpdateAsync(It.IsAny<Account>(), It.IsAny<CancellationToken>())).ReturnsAsync(1);
+            Accounts.Setup(r => r.DeleteSoftAsync(It.IsAny<object[]>())).ReturnsAsync(1);
+            Accounts.Setup(r => r.DeleteSoftAsync(It.IsAny<Account>())).ReturnsAsync(1);
+
+            Transaction Marker() => new()
+            {
+                Id = MarkerId, AccountId = id, TransactionDate = new DateTime(2026, 3, 9, 20, 0, 0), No = 2,
+                IsBalanceLocked = true
+            };
+            if (locked) SetupReads(Transactions, Marker(), Marker);
+
+            UnitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(Accounts.Object);
+            UnitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(Transactions.Object);
+            UnitOfWork.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(Database.Object);
+            AccountId = id;
+        }
+
+        public Guid AccountId { get; }
+        public Mock<IUnitOfWork> UnitOfWork { get; } = new();
+        public Mock<IBaseRepository<Account, Guid>> Accounts { get; } = new();
+        public Mock<IBaseRepository<Transaction, Guid>> Transactions { get; } = new();
+        public Mock<IDbContextTransaction> Database { get; } = new();
+
+        // The request that changes nothing but what the test sets.
+        public AccountUpdateRequest Request() => new()
+        {
+            Id = AccountId, Name = "Stored", Type = nameof(AccountType.Bank), Currency = "VND", InitialBalance = 100m,
+            InitDate = new DateOnly(2026, 1, 1)
+        };
+
+        public async Task ShouldRefuseBeforeWriting(Func<Task> act)
+        {
+            var refusal = (await act.Should().ThrowAsync<BalanceLockException>()).Which;
+            refusal.Code.Should().Be(CoreFinanceErrorCodes.AccountHasLockedTransactions);
+            refusal.Message.Should().Be(string.Format(CoreFinanceMessages.AccountHasLockedTransactionsFormat,
+                "2026-03-10"));
+            Accounts.Invocations.Should()
+                .NotContain(call => !call.Method.Name.StartsWith("Get", StringComparison.Ordinal));
+            Database.Verify(t => t.RollbackAsync(It.IsAny<CancellationToken>()), Times.Once);
+            Database.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+        }
+
+        // As with EF, a tracked read returns the same instance and a no-tracking read the stored values.
+        private static void SetupReads<TEntity>(Mock<IBaseRepository<TEntity, Guid>> repository, TEntity tracked,
+            Func<TEntity> stored) where TEntity : UserOwnedEntity<Guid>
+        {
+            repository.Setup(r => r.GetByIdAsync(tracked.Id, It.IsAny<Expression<Func<TEntity, object>>[]>()))
+                .ReturnsAsync(tracked);
+            repository.Setup(r => r.GetByIdAsync(tracked.Id, It.IsAny<CancellationToken>(),
+                It.IsAny<Expression<Func<TEntity, object>>[]>())).ReturnsAsync(tracked);
+            repository.Setup(r => r.GetByIdNoTrackingAsync(tracked.Id,
+                It.IsAny<Expression<Func<TEntity, object>>[]>())).ReturnsAsync(() => stored());
+            repository.Setup(r => r.GetQueryableTable(It.IsAny<Expression<Func<TEntity, object>>[]>()))
+                .Returns(() => new List<TEntity> { tracked }.BuildMock());
+            repository.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<TEntity, object>>[]>()))
+                .Returns(() => new List<TEntity> { stored() }.BuildMock());
+        }
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync refuses to change InitialBalance or InitDate of an account with locked
+    ///     transactions and writes nothing. (EN)<br />
+    ///     Xác minh rằng UpdateAsync từ chối đổi InitialBalance hoặc InitDate của account còn giao dịch khóa và không
+    ///     ghi gì. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(101, 2026, 1, 1)]
+    [InlineData(100, 2025, 12, 31)]
+    public async Task UpdateAsync_ShouldThrowAccountLockedWithoutWriting_WhenTheOpeningOfALockedAccountChanges(
+        int initialBalance, int year, int month, int day)
+    {
+        // Arrange
+        var harness = new LockedAccountHarness(locked: true);
+        var request = harness.Request();
+        request.InitialBalance = initialBalance;
+        request.InitDate = new DateOnly(year, month, day);
+        var service = CreateService(_mapper, harness.UnitOfWork.Object, new Mock<ILogger<AccountService>>().Object);
+
+        // Act
+        Func<Task> act = () => service.UpdateAsync(harness.AccountId, request);
+
+        // Assert
+        await harness.ShouldRefuseBeforeWriting(act);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync renames an account with locked transactions. (EN)<br />
+    ///     Xác minh rằng UpdateAsync đổi tên được account còn giao dịch khóa. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldUpdate_WhenALockedAccountIsOnlyRenamed()
+    {
+        // Arrange
+        var harness = new LockedAccountHarness(locked: true);
+        var request = harness.Request();
+        request.Name = "Renamed";
+        var service = CreateService(_mapper, harness.UnitOfWork.Object, new Mock<ILogger<AccountService>>().Object);
+
+        // Act
+        var result = await service.UpdateAsync(harness.AccountId, request);
+
+        // Assert
+        result!.Name.Should().Be("Renamed");
+        harness.Accounts.Verify(r => r.UpdateAsync(It.IsAny<Account>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync reports an InitDate moved later as invalid rather than as locked. (EN)<br />
+    ///     Xác minh rằng UpdateAsync báo InitDate dời muộn hơn là dữ liệu sai thay vì báo khóa. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldThrowValidation_WhenInitDateMovesLaterOnALockedAccount()
+    {
+        // Arrange
+        var harness = new LockedAccountHarness(locked: true);
+        var request = harness.Request();
+        request.InitDate = new DateOnly(2026, 1, 2);
+        var service = CreateService(_mapper, harness.UnitOfWork.Object, new Mock<ILogger<AccountService>>().Object);
+
+        // Act
+        Func<Task> act = () => service.UpdateAsync(harness.AccountId, request);
+
+        // Assert
+        await act.Should().ThrowAsync<FluentValidation.ValidationException>();
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync changes the opening of an account without marker without reading any transaction.
+    ///     (EN)<br />
+    ///     Xác minh rằng UpdateAsync đổi được điểm bắt đầu của account không có mốc mà không đọc giao dịch nào. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldNotQueryAMarker_WhenAccountIsNotLocked()
+    {
+        // Arrange
+        var harness = new LockedAccountHarness(locked: false);
+        var request = harness.Request();
+        request.InitialBalance = 101m;
+        var service = CreateService(_mapper, harness.UnitOfWork.Object, new Mock<ILogger<AccountService>>().Object);
+
+        // Act
+        await service.UpdateAsync(harness.AccountId, request);
+
+        // Assert
+        harness.Transactions.Invocations.Should().BeEmpty();
+        harness.Accounts.Verify(r => r.UpdateAsync(It.IsAny<Account>(), It.IsAny<CancellationToken>()), Times.Once);
     }
 }

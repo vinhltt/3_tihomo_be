@@ -128,6 +128,34 @@ public class DebtPaymentIntegrationTests
         await ShouldBeAsync(user, debt, "Active", "None", 900m);
     }
 
+    [Fact]
+    public async Task Create_Should_Leave_No_Waiting_Payment_When_The_Date_Is_In_The_Locked_Region()
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync();
+        await user.LockCoreBalanceAsync(account);
+        var rows = await user.CoreRowsAsync();
+        var debt = await NewDebtAsync(user, 1000m);
+        var body = NewPayment(account, 100m);
+
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            var refusal = await PayAsync(user, debt, body);
+            refusal.ShouldBeRefused(HttpStatusCode.Conflict, "transaction_balance_locked", "the refused attempt left no row behind its key");
+            refusal.Body.Text("message").Should().Contain(DebtApiUser.LockedThrough);
+        }
+
+        (await world.Fixture.ScalarAsync<long>("SELECT count(*) FROM debt_payments")).Should().Be(0);
+        (await user.GetAsync($"/{debt}")).Body.Flag("hasPendingPayments").Should().BeFalse();
+        (await user.CoreRowsAsync()).Should().Equal(rows);
+        await ShouldBeAsync(user, debt, "Active", "None", 1000m);
+
+        var corrected = await PaidAsync(user, debt, body.With("paymentDate", DebtApiUser.LockedThrough));
+        corrected.Text("status").Should().Be("Applied", "a new transaction comes after the last locked one of its day, and the key is free again");
+        await ShouldBeAsync(user, debt, "Active", "None", 900m);
+    }
+
     public static TheoryData<string, string> InvalidCreates() => new()
     {
         { "principal", "-1" }, { "principal", "0.001" }, { "principal", "10000000000000000" }, { "principal", "1e40" },
@@ -360,6 +388,25 @@ public class DebtPaymentIntegrationTests
         await ShouldBeAsync(user, debt, "Active", "None", 4_000_000m);
     }
 
+    [Fact]
+    public async Task Link_Should_Accept_A_Locked_Transaction_And_Let_The_Debt_Close()
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync();
+        var transaction = await user.CreateCoreTransactionAsync(account, spent: 100m);
+        await user.LockCoreBalanceAsync(account);
+        var debt = await NewDebtAsync(user, 1000m);
+
+        var payment = await PaidAsync(user, debt, "link", NewLink(transaction, 100m));
+
+        payment.Text("status").Should().Be("Applied");
+        (await user.PostAsync($"/{debt}/close")).Status.Should().Be(HttpStatusCode.OK);
+        await ShouldBeAsync(user, debt, "Closed", "None", 900m);
+        var row = (await user.CoreRowsAsync()).Single(row => row.Id == transaction);
+        (row.DebtId, row.DebtLinkId, row.Permanent, row.Deleted, row.BalanceLocked).Should().Be((debt, payment.Id(), true, false, true));
+    }
+
     [Theory]
     [InlineData(true, 300)]
     [InlineData(false, 280)]
@@ -556,6 +603,26 @@ public class DebtPaymentIntegrationTests
         var again = await PaidAsync(user, debt, "link", NewLink(row.Id, 1_500_000m));
         again.Text("status").Should().Be("Applied", "the transaction is free again");
         (await HistoryAsync(user, debt)).Select(p => p.Text("status")).Should().Equal("Applied", "Cancelled");
+    }
+
+    [Theory]
+    [InlineData("create")]
+    [InlineData("link")]
+    public async Task Cancel_Should_Release_A_Transaction_That_Is_In_The_Locked_Region(string mode)
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync();
+        var debt = await NewDebtAsync(user, 1000m);
+        var payment = await PaidAsync(user, debt, mode, await BodyAsync(user, account, mode, 100m));
+        await user.LockCoreBalanceAsync(account);
+
+        var cancelled = await CancelAsync(user, debt, payment.Id());
+
+        (cancelled.Status, cancelled.Body.Text("status")).Should().Be((HttpStatusCode.OK, "Cancelled"));
+        await ShouldBeAsync(user, debt, "Active", "None", 1000m);
+        var row = (await user.CoreRowsAsync()).Single(row => row.Id == payment.Guid("transactionId"));
+        (row.DebtId, row.DebtLinkId, row.Deleted, row.BalanceLocked).Should().Be((null, null, false, true));
     }
 
     public static TheoryData<string, bool> PendingCancels() => LostAnswers();

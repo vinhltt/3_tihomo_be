@@ -564,4 +564,202 @@ public partial class TransactionServiceTests
         update.DatabaseTransaction.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
         update.DatabaseTransaction.Verify(t => t.RollbackAsync(It.IsAny<CancellationToken>()), Times.Once);
     }
+
+    // ------------------------------------------------------------------ balance lock
+
+    private static TransactionUpdateRequest LockUpdateRequest(Transaction row) => new()
+    {
+        Id = row.Id, AccountId = row.AccountId!.Value, TransactionDate = row.TransactionDate, No = row.No,
+        SpentAmount = row.SpentAmount, RevenueAmount = row.RevenueAmount, CategoryType = row.CategoryType,
+        Description = row.Description
+    };
+
+    /// <summary>
+    ///     Verifies that UpdateAsync refuses to move a row after the marker to a position that is not after it, the id
+    ///     deciding between equal dates and No. (EN)<br />
+    ///     Xác minh rằng UpdateAsync từ chối dời dòng đứng sau mốc tới vị trí không đứng sau mốc, id quyết định khi
+    ///     ngày và No bằng nhau. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(-1, 1d, "90000000-0000-0000-0000-000000000000")]
+    [InlineData(0, 1d, "90000000-0000-0000-0000-000000000000")]
+    [InlineData(0, 2d, "70000000-0000-0000-0000-000000000000")]
+    public async Task UpdateAsync_ShouldThrowBalanceLockWithoutWriting_WhenNewPositionIsNotAfterTheMarker(
+        int secondsFromMarker, double no, string id)
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var row = LockRow(accountId, LockMarkerDate.AddDays(11), 1, Guid.Parse(id));
+        var request = LockUpdateRequest(row);
+        request.TransactionDate = LockMarkerDate.AddSeconds(secondsFromMarker);
+        request.No = no;
+        var harness = new LockHarness(_mapper, [LockHarness.LockedAccount(accountId)], row,
+            LockRow(accountId, LockMarkerDate, 2, LockMarkerId, true));
+
+        // Act
+        Func<Task> act = () => harness.Service.UpdateAsync(row.Id, request);
+
+        // Assert
+        await harness.ShouldRefuseBeforeWriting(act);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync refuses to move a locked row, the marker itself included, out of the region.
+    ///     (EN)<br />
+    ///     Xác minh rằng UpdateAsync từ chối dời dòng khóa, kể cả chính dòng mốc, ra ngoài đoạn khóa. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_ShouldThrowBalanceLockWithoutWriting_WhenOldPositionIsNotAfterTheMarker(
+        bool moveTheMarker)
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var marker = LockRow(accountId, LockMarkerDate, 2, LockMarkerId, true);
+        var earlier = LockRow(accountId, LockMarkerDate.AddDays(-8), 1, locked: true);
+        var row = moveTheMarker ? marker : earlier;
+        var request = LockUpdateRequest(row);
+        request.TransactionDate = LockMarkerDate.AddDays(11);
+        var harness = new LockHarness(_mapper, [LockHarness.LockedAccount(accountId)], marker, earlier);
+
+        // Act
+        Func<Task> act = () => harness.Service.UpdateAsync(row.Id, request);
+
+        // Assert
+        await harness.ShouldRefuseBeforeWriting(act);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync refuses a move out of the region of the old account and into the region of the new
+    ///     one. (EN)<br />
+    ///     Xác minh rằng UpdateAsync từ chối chuyển ra khỏi đoạn khóa của account cũ và vào đoạn khóa của account mới.
+    ///     (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task UpdateAsync_ShouldThrowBalanceLockWithoutWriting_WhenEitherAccountIsLockedThere(
+        bool leaveTheLockedAccount)
+    {
+        // Arrange
+        var lockedAccountId = Guid.CreateVersion7();
+        var openAccountId = Guid.CreateVersion7();
+        var marker = LockRow(lockedAccountId, LockMarkerDate, 2, LockMarkerId, true);
+        var row = LockRow(leaveTheLockedAccount ? lockedAccountId : openAccountId, LockMarkerDate.AddDays(-8), 1,
+            locked: leaveTheLockedAccount);
+        var request = LockUpdateRequest(row);
+        request.AccountId = leaveTheLockedAccount ? openAccountId : lockedAccountId;
+        var harness = new LockHarness(_mapper,
+            [LockHarness.LockedAccount(lockedAccountId), new Account { Id = openAccountId }], marker, row);
+
+        // Act
+        Func<Task> act = () => harness.Service.UpdateAsync(row.Id, request);
+
+        // Assert
+        await harness.ShouldRefuseBeforeWriting(act);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync moves a row between two positions after the marker, also to its instant and No
+    ///     with a higher id. (EN)<br />
+    ///     Xác minh rằng UpdateAsync dời được dòng giữa hai vị trí sau mốc, kể cả tới đúng thời điểm và No của mốc với
+    ///     id lớn hơn. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(0, 2d)]
+    [InlineData(1, 1d)]
+    public async Task UpdateAsync_ShouldUpdate_WhenBothPositionsAreAfterTheMarker(int secondsFromMarker, double no)
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var row = LockRow(accountId, LockMarkerDate.AddDays(11), 1,
+            Guid.Parse("90000000-0000-0000-0000-000000000000"));
+        var request = LockUpdateRequest(row);
+        request.TransactionDate = LockMarkerDate.AddSeconds(secondsFromMarker);
+        request.No = no;
+        var harness = new LockHarness(_mapper, [LockHarness.LockedAccount(accountId)], row,
+            LockRow(accountId, LockMarkerDate, 2, LockMarkerId, true));
+
+        // Act
+        await harness.Service.UpdateAsync(row.Id, request);
+
+        // Assert
+        harness.Rows.Verify(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync saves a description edit of a locked row, the marker included: the position does
+    ///     not change. (EN)<br />
+    ///     Xác minh rằng UpdateAsync lưu được sửa mô tả của dòng khóa, kể cả dòng mốc: vị trí không đổi. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(-8)]
+    public async Task UpdateAsync_ShouldUpdate_WhenOnlyTheDescriptionOfALockedRowChanges(int daysFromMarker)
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var marker = LockRow(accountId, LockMarkerDate, 2, LockMarkerId, true);
+        var row = daysFromMarker == 0
+            ? marker
+            : LockRow(accountId, LockMarkerDate.AddDays(daysFromMarker), 1, locked: true);
+        var request = LockUpdateRequest(row);
+        request.Description = "Edited";
+        var harness = new LockHarness(_mapper, [LockHarness.LockedAccount(accountId)],
+            row == marker ? [marker] : [marker, row]);
+
+        // Act
+        var result = await harness.Service.UpdateAsync(row.Id, request);
+
+        // Assert
+        result!.Description.Should().Be("Edited");
+        harness.Rows.Verify(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync reports a day before InitDate rather than the balance lock. (EN)<br />
+    ///     Xác minh rằng UpdateAsync báo ngày trước InitDate thay vì báo khóa số dư. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldThrowBeforeInitDate_WhenTheNewDayIsAlsoInTheLockedRegion()
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var account = LockHarness.LockedAccount(accountId);
+        account.InitDate = new DateOnly(2026, 3, 1);
+        var row = LockRow(accountId, LockMarkerDate.AddDays(11), 1);
+        var request = LockUpdateRequest(row);
+        request.TransactionDate = new DateTime(2026, 2, 1, 9, 0, 0);
+        var harness = new LockHarness(_mapper, [account], row,
+            LockRow(accountId, LockMarkerDate, 2, LockMarkerId, true));
+
+        // Act
+        Func<Task> act = () => harness.Service.UpdateAsync(row.Id, request);
+
+        // Assert
+        await act.Should().ThrowAsync<TransactionBeforeInitDateException>();
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync reads no transaction but the edited one when the account has no marker. (EN)<br />
+    ///     Xác minh rằng UpdateAsync chỉ đọc đúng giao dịch đang sửa khi account không có mốc. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldNotQueryAMarker_WhenAccountIsNotLocked()
+    {
+        // Arrange
+        var accountId = Guid.CreateVersion7();
+        var row = LockRow(accountId, LockMarkerDate, 1);
+        var request = LockUpdateRequest(row);
+        request.TransactionDate = LockMarkerDate.AddDays(-8);
+        var harness = new LockHarness(_mapper, [new Account { Id = accountId }], row);
+
+        // Act
+        await harness.Service.UpdateAsync(row.Id, request);
+
+        // Assert
+        harness.RowReads.Should().Be(1);
+        harness.Rows.Verify(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
 }

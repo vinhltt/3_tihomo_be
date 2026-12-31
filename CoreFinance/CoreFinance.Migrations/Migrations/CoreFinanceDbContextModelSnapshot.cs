@@ -77,6 +77,10 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("text")
                         .HasColumnName("is_deleted");
 
+                    b.Property<Guid?>("LastLockedTransactionId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("last_locked_transaction_id");
+
                     b.Property<Guid?>("LastSyncTransactionId")
                         .HasColumnType("uuid")
                         .HasColumnName("last_sync_transaction_id");
@@ -630,6 +634,12 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("decimal(18,2)")
                         .HasColumnName("increase_credit_limit");
 
+                    b.Property<bool>("IsBalanceLocked")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("boolean")
+                        .HasDefaultValue(false)
+                        .HasColumnName("is_balance_locked");
+
                     b.Property<string>("IsDeleted")
                         .HasColumnType("text")
                         .HasColumnName("is_deleted");
@@ -684,15 +694,15 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasColumnType("uuid")
                         .HasColumnName("user_id");
 
-                    b.Property<bool>("Vn")
-                        .HasColumnType("boolean")
-                        .HasColumnName("vn");
-
-                    b.Property<uint>("xmin")
+                    b.Property<uint>("Version")
                         .IsConcurrencyToken()
                         .ValueGeneratedOnAddOrUpdate()
                         .HasColumnType("xid")
                         .HasColumnName("xmin");
+
+                    b.Property<bool>("Vn")
+                        .HasColumnType("boolean")
+                        .HasColumnName("vn");
 
                     b.HasKey("Id")
                         .HasName("pk_transactions");

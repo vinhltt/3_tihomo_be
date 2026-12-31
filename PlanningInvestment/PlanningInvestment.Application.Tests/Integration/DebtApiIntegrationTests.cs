@@ -460,6 +460,48 @@ public class DebtApiIntegrationTests
         (await user.CoreRowsAsync()).Should().ContainSingle().Which.Day.Should().Be("2026-01-16", "the first day of the account is allowed");
     }
 
+    [Fact]
+    public async Task Create_Should_Store_No_Debt_When_The_Disbursement_Is_In_The_Locked_Region()
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync();
+        await user.LockCoreBalanceAsync(account);
+        var rows = await user.CoreRowsAsync();
+        var body = NewDebt(amount: 500m);
+
+        // Without a date the disbursement takes the start of the debt, 2026-01-15.
+        var refusal = await user.PostAsync("", body.With("disbursement", new { mode = "create", accountId = account }));
+
+        refusal.ShouldBeRefused(HttpStatusCode.Conflict, "transaction_balance_locked");
+        refusal.Body.Text("message").Should().Contain(DebtApiUser.LockedThrough);
+        (await world.Fixture.ScalarAsync<long>("SELECT count(*) FROM debts")).Should().Be(0, "no debt stays provisioning");
+        (await user.CoreRowsAsync()).Should().Equal(rows);
+
+        var debt = await user.CreateAsync(body.With("disbursement", new { mode = "create", accountId = account, date = DebtApiUser.LockedThrough }));
+        debt.Text("status").Should().Be("Active", "a new transaction comes after the last locked one of its day");
+    }
+
+    [Fact]
+    public async Task A_Locked_Transaction_Should_Be_Linked_As_Disbursement_And_Survive_The_Close_And_The_Deletion_Of_The_Debt()
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync();
+        var transaction = await user.CreateCoreTransactionAsync(account, received: 500m);
+        await user.LockCoreBalanceAsync(account);
+        var rows = await user.CoreRowsAsync();
+        rows.Should().OnlyContain(row => row.BalanceLocked);
+
+        var debt = await user.CreateAsync(NewDebt(amount: 500m).With("disbursement", new { mode = "link", transactionId = transaction }));
+
+        (debt.Text("status"), debt.Guid("disbursementTransactionId")).Should().Be(("Active", transaction));
+        (await user.CoreRowsAsync()).Single(row => row.Id == transaction).DebtLinkId.Should().Be(debt.Id());
+        (await user.PostAsync($"/{debt.Id()}/close")).Body.Text("status").Should().Be("Closed");
+        (await user.DeleteAsync($"/{debt.Id()}")).Status.Should().Be(HttpStatusCode.NoContent);
+        (await user.CoreRowsAsync()).Should().Equal(rows, "the deletion only takes the link off");
+    }
+
     public static TheoryData<string, bool> LostAnswers() => new()
     {
         { "create", false }, { "create", true }, { "link", false }, { "link", true }
@@ -674,6 +716,38 @@ public class DebtApiIntegrationTests
         (await user.DeleteAsync($"/{id}")).ShouldBeRefused(HttpStatusCode.Conflict, code);
 
         (await user.GetAsync($"/{id}")).Body.Text("pendingOperation").Should().Be(left);
+    }
+
+    [Theory]
+    [InlineData("Active")]
+    [InlineData("Closed")]
+    public async Task Delete_Should_Leave_The_Debt_As_It_Was_When_Its_Created_Disbursement_Is_Locked(string status)
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync();
+        var id = (await user.CreateAsync(NewDebt(amount: 500m).With("disbursement", new { mode = "create", accountId = account }))).Id();
+        // A debt can only be deleted when all its payments are cancelled.
+        await world.AddPaymentAsync(user, id, DebtPaymentStatus.Cancelled);
+        if (status == "Closed") (await user.PostAsync($"/{id}/close")).Status.Should().Be(HttpStatusCode.OK);
+        await user.LockCoreBalanceAsync(account);
+        const string storedPayments = "SELECT string_agg(to_jsonb(p)::text, ',') FROM debt_payments p";
+        var debt = await world.RowAsync(id);
+        var payments = await world.Fixture.ScalarAsync<string>(storedPayments);
+        var rows = await user.CoreRowsAsync();
+
+        var refusal = await user.DeleteAsync($"/{id}");
+
+        refusal.ShouldBeRefused(HttpStatusCode.Conflict, "transaction_balance_locked");
+        refusal.Body.Text("message").Should().Contain(DebtApiUser.LockedThrough);
+        var kept = (await user.GetAsync($"/{id}")).Body;
+        (kept.Text("status"), kept.Text("pendingOperation")).Should().Be((status, "None"));
+        (await world.RowAsync(id)).Should().Be(debt);
+        (await world.Fixture.ScalarAsync<string>(storedPayments)).Should().Be(payments);
+        (await user.CoreRowsAsync()).Should().Equal(rows);
+
+        await user.UnlockCoreBalanceAsync(account);
+        (await user.DeleteAsync($"/{id}")).Status.Should().Be(HttpStatusCode.NoContent, "nothing locks the disbursement any more");
     }
 
     [Fact]
@@ -1106,6 +1180,12 @@ internal sealed class DebtApiWorld : IAsyncDisposable
 /// </summary>
 internal sealed record DebtApiUser(Guid Id, HttpClient Debts, HttpClient Core)
 {
+    /// <summary>
+    ///     The day of the last locked transaction, after the default days of the test data. (EN)<br />
+    ///     Ngày của giao dịch khóa cuối, sau các ngày mặc định của dữ liệu test. (VI)
+    /// </summary>
+    public const string LockedThrough = "2026-03-10";
+
     public Task<Reply> GetAsync(string path) => Reply.ReadAsync(Debts.GetAsync("/api/debt" + path));
 
     public Task<Reply> DeleteAsync(string path) => Reply.ReadAsync(Debts.DeleteAsync("/api/debt" + path));
@@ -1158,14 +1238,48 @@ internal sealed record DebtApiUser(Guid Id, HttpClient Debts, HttpClient Core)
         });
 
     public async Task<Guid> CreateCoreTransactionAsync(Guid accountId, decimal received = 0, decimal spent = 0,
-        string category = "Expense") =>
+        string category = "Expense", string date = "2026-01-20") =>
         await CoreIdAsync("/api/Transaction", new Dictionary<string, string>
         {
-            ["AccountId"] = accountId.ToString(), ["TransactionDate"] = "2026-01-20T00:00:00",
+            ["AccountId"] = accountId.ToString(), ["TransactionDate"] = $"{date}T00:00:00",
             ["RevenueAmount"] = received.ToString(CultureInfo.InvariantCulture),
             ["SpentAmount"] = spent.ToString(CultureInfo.InvariantCulture), ["Balance"] = "0", ["UserId"] = Id.ToString(),
             ["CategoryType"] = category
         });
+
+    /// <summary>
+    ///     Adds a transaction on <see cref="LockedThrough" /> and locks the account through it. The API locks only
+    ///     recalculated balances, which these tests do not depend on, so the rows are locked by SQL. (EN)<br />
+    ///     Thêm một giao dịch vào ngày <see cref="LockedThrough" /> và khóa account tới giao dịch đó. API chỉ khóa số dư đã
+    ///     tính lại, việc mà các test này không dựa vào, nên các dòng được khóa bằng SQL. (VI)
+    /// </summary>
+    public async Task LockCoreBalanceAsync(Guid accountId)
+    {
+        var marker = await CreateCoreTransactionAsync(accountId, spent: 1m, date: LockedThrough);
+        await using var connection = new NpgsqlConnection(ExternalBackend.Database("TIHOMO_TEST_DB_COREFINANCE"));
+        await connection.OpenAsync();
+        await using var transaction = await connection.BeginTransactionAsync();
+        // The triggers of CoreFinance accept these updates only in a transaction with this mark.
+        await using var command = new NpgsqlCommand("""
+            SELECT set_config('corefinance.balance_lock', 'on', true);
+            SELECT id FROM accounts WHERE id = @account FOR UPDATE;
+            UPDATE transactions t SET is_balance_locked = true FROM transactions m
+            WHERE m.id = @marker AND t.account_id = @account AND t.is_deleted IS NULL
+              AND (t.transaction_date, t.no IS NULL, coalesce(t.no, 0), t.id)
+                  <= (m.transaction_date, m.no IS NULL, coalesce(m.no, 0), m.id);
+            UPDATE accounts SET last_locked_transaction_id = @marker WHERE id = @account
+            """, connection, transaction);
+        command.Parameters.AddWithValue("account", accountId);
+        command.Parameters.AddWithValue("marker", marker);
+        await command.ExecuteNonQueryAsync();
+        await transaction.CommitAsync();
+    }
+
+    public async Task UnlockCoreBalanceAsync(Guid accountId)
+    {
+        var reply = await Reply.ReadAsync(Core.PostAsync($"/api/Account/{accountId}/unlock-balance", new FormUrlEncodedContent([])));
+        reply.Status.Should().Be(HttpStatusCode.OK, reply.Body.ToString());
+    }
 
     public async Task<HttpStatusCode> DeleteCoreTransactionAsync(Guid transactionId)
     {
@@ -1195,11 +1309,11 @@ internal sealed record DebtApiUser(Guid Id, HttpClient Debts, HttpClient Core)
 
     public Task<List<CoreRow>> CoreRowsAsync() => QueryCoreAsync("""
         SELECT id, revenue_amount, spent_amount, debt_id, debt_link_id, debt_creation_ref, debt_link_permanent,
-               is_deleted IS NOT NULL, to_char(transaction_date, 'YYYY-MM-DD')
+               is_deleted IS NOT NULL, to_char(transaction_date, 'YYYY-MM-DD'), is_balance_locked
         FROM transactions WHERE user_id = @user ORDER BY id
         """, reader => new CoreRow(reader.GetGuid(0), reader.GetDecimal(1), reader.GetDecimal(2),
         reader.IsDBNull(3) ? null : reader.GetGuid(3), reader.IsDBNull(4) ? null : reader.GetGuid(4),
-        reader.IsDBNull(5) ? null : reader.GetGuid(5), reader.GetBoolean(6), reader.GetBoolean(7), reader.GetString(8)));
+        reader.IsDBNull(5) ? null : reader.GetGuid(5), reader.GetBoolean(6), reader.GetBoolean(7), reader.GetString(8), reader.GetBoolean(9)));
 
     public Task<List<string>> CoreLabelsAsync(Guid debtId) => QueryCoreAsync($"""
         SELECT DISTINCT debt_name || ' / ' || debt_counterparty FROM expected_transactions
@@ -1243,4 +1357,4 @@ internal sealed record DebtApiUser(Guid Id, HttpClient Debts, HttpClient Core)
 ///     Một giao dịch của CoreFinance. (VI)
 /// </summary>
 internal sealed record CoreRow(Guid Id, decimal Received, decimal Spent, Guid? DebtId, Guid? DebtLinkId, Guid? CreationRef,
-    bool Permanent, bool Deleted, string Day);
+    bool Permanent, bool Deleted, string Day, bool BalanceLocked);

@@ -91,6 +91,12 @@ public class Account : UserOwnedEntity<Guid>
     /// </summary>
     public Guid? LastSyncTransactionId { get; set; }
 
+    /// <summary>
+    ///     Last transaction of the locked region, null when nothing is locked; not a foreign key (EN)<br />
+    ///     Giao dịch cuối của đoạn đã khóa, null khi chưa khóa gì; không phải khóa ngoại (VI)
+    /// </summary>
+    public Guid? LastLockedTransactionId { get; set; }
+
     // Navigation property
     [InverseProperty("Account")] public ICollection<Transaction>? Transactions { get; set; }
 }

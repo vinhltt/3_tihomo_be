@@ -201,6 +201,18 @@ public class Transaction : UserOwnedEntity<Guid>
     public bool DebtLinkPermanent { get; set; }
 
     /// <summary>
+    ///     Whether the transaction is in the locked region of its account; only lock and unlock change it (EN)<br />
+    ///     Giao dịch có nằm trong đoạn đã khóa của account hay không; chỉ thao tác khóa và mở khóa được đổi (VI)
+    /// </summary>
+    public bool IsBalanceLocked { get; set; }
+
+    /// <summary>
+    ///     Row version, mapped to the PostgreSQL xmin system column (EN)<br />
+    ///     Phiên bản của dòng, ánh xạ vào cột hệ thống xmin của PostgreSQL (VI)
+    /// </summary>
+    public uint Version { get; set; }
+
+    /// <summary>
     ///     Navigation property: link to account (EN)<br />
     ///     Thuộc tính điều hướng: liên kết với tài khoản (VI)
     /// </summary>

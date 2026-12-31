@@ -148,6 +148,52 @@ public class DebtAcceptanceIsolationTests
         (await owner.CoreRowsAsync()).Concat(await stranger.CoreRowsAsync()).Should().BeEmpty();
     }
 
+    [Fact]
+    public async Task Another_User_Should_Get_404_And_Never_The_Locked_Date_When_The_Balance_Is_Locked()
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        DebtApiUser owner = world.NewUser(), stranger = world.NewUser();
+        Guid account = await owner.CreateAccountAsync(), strangersAccount = await stranger.CreateAccountAsync();
+        var disbursement = new { mode = "create", accountId = account };
+        var debt = (await owner.CreateAsync(Body().With("disbursement", disbursement))).Id();
+        var strangersDebt = await NewDebtAsync(stranger);
+        var transaction = await owner.CreateCoreTransactionAsync(account, spent: 250m);
+        await owner.LockCoreBalanceAsync(account);
+        var before = await StateAsync(world, owner, debt);
+        object link = new
+            {
+                transactionId = transaction, principal = 250m, interest = 0m, countedInInitialBalance = false, clientIdempotencyKey = Guid.NewGuid()
+            },
+            payment = new { mode = "create", direction = "borrow", principal = 1m, interest = 0m, accountId = account, paymentDate = "2026-02-03", debtName = "x" };
+        Task<Reply> RecordAsync(DebtApiUser user) => CoreAsync(user, HttpMethod.Post, $"/internal/debt/{Guid.NewGuid()}/payments/{Guid.NewGuid()}/record", payment);
+
+        // The owner is refused for the lock and told its date, so only ownership makes the difference below.
+        foreach (var reply in new[] { await TryPayAsync(owner, debt, account, 1m), await owner.DeleteAsync($"/{debt}"), await RecordAsync(owner) })
+        {
+            reply.ShouldBeRefused(HttpStatusCode.Conflict, "transaction_balance_locked");
+            reply.Body.Text("message").Should().Contain(DebtApiUser.LockedThrough);
+        }
+
+        foreach (var (reply, code) in new[]
+                 {
+                     (await TryPayAsync(stranger, debt, strangersAccount, 1m), "DEBT_NOT_FOUND"),
+                     (await stranger.DeleteAsync($"/{debt}"), "DEBT_NOT_FOUND"),
+                     (await TryPayAsync(stranger, strangersDebt, account, 1m), "account_not_found"),
+                     (await stranger.PostAsync("", Body().With("disbursement", disbursement)), "account_not_found"),
+                     (await stranger.PostAsync($"/{strangersDebt}/payments/link", link), "actual_transaction_not_found"),
+                     (await RecordAsync(stranger), "account_not_found")
+                 })
+        {
+            reply.ShouldBeRefused(HttpStatusCode.NotFound, code);
+            reply.Body.ToString().Should().NotContain(DebtApiUser.LockedThrough);
+        }
+
+        (await StateAsync(world, owner, debt)).Should().Be(before);
+        (await world.Fixture.ScalarAsync<long>("SELECT count(*) FROM debt_payments")).Should().Be(0);
+        (await world.Fixture.ScalarAsync<long>("SELECT count(*) FROM debts")).Should().Be(2, "the refused disbursement left no debt");
+        (await stranger.CoreRowsAsync()).Should().BeEmpty();
+    }
+
     [Theory]
     [InlineData("payment")]
     [InlineData("linked payment")]

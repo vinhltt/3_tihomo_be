@@ -583,4 +583,64 @@ public static class CoreFinanceMessages
     ///     (VI) Yêu cầu tính lại số dư khi việc tính lại đang tắt.
     /// </summary>
     public const string BalanceRecalculationDisabled = "Balance recalculation is turned off / Việc tính lại số dư đang tắt";
+    /// <summary>
+    ///     (EN) A write would change the locked region; the placeholder is the date locked through, as yyyy-MM-dd.<br />
+    ///     (VI) Thao tác ghi sẽ đổi đoạn đã khóa; chỗ trống là ngày đã khóa tới, dạng yyyy-MM-dd.
+    /// </summary>
+    public const string TransactionBalanceLockedFormat = "Transactions are locked through {0}; unlock them before changing this period / Giao dịch đã khóa tới ngày {0}; hãy mở khóa trước khi thay đổi đoạn này";
+    /// <summary>
+    ///     (EN) The start of a locked account or its deletion was requested; the placeholder is the date locked through, as
+    ///     yyyy-MM-dd.<br />
+    ///     (VI) Yêu cầu đổi điểm bắt đầu hoặc xóa account còn khóa; chỗ trống là ngày đã khóa tới, dạng yyyy-MM-dd.
+    /// </summary>
+    public const string AccountHasLockedTransactionsFormat = "The account has transactions locked through {0}; unlock all of them before changing its initial balance or start date, or deleting it / Tài khoản có giao dịch đã khóa tới ngày {0}; hãy mở khóa toàn bộ trước khi đổi số dư ban đầu, ngày khởi tạo hoặc xóa tài khoản";
+    /// <summary>
+    ///     (EN) A statement balance differs from the calculated balance in the region to lock; the placeholder is the date
+    ///     of the first such transaction, as yyyy-MM-dd.<br />
+    ///     (VI) Số dư sao kê lệch số dư trong đoạn cần khóa; chỗ trống là ngày của giao dịch lệch đầu tiên, dạng
+    ///     yyyy-MM-dd.
+    /// </summary>
+    public const string BalanceLockMismatchFormat = "The statement balance of a transaction dated {0} differs from the calculated balance; fix it before locking / Giao dịch ngày {0} có số dư sao kê lệch số dư; hãy sửa trước khi khóa";
+    /// <summary>
+    ///     (EN) The recalculation of the region to lock is pending.<br />
+    ///     (VI) Đoạn cần khóa đang chờ tính lại.
+    /// </summary>
+    public const string BalanceLockPending = "Balances in the period to lock are not yet recalculated; try again later / Số dư trong đoạn cần khóa chưa tính lại xong; hãy thử lại sau";
+    /// <summary>
+    ///     (EN) The recalculation of the region to lock has failed and runs again only on request.<br />
+    ///     (VI) Việc tính lại đoạn cần khóa đã lỗi và chỉ chạy lại khi được yêu cầu.
+    /// </summary>
+    public const string BalanceLockRecalculationFailed = "The recalculation of balances in the period to lock has failed; request a recalculation before locking / Tính lại số dư trong đoạn cần khóa bị lỗi; hãy yêu cầu tính lại trước khi khóa";
+    /// <summary>
+    ///     (EN) A transaction in the region to lock has no balance; the placeholder is the date of the first one, as
+    ///     yyyy-MM-dd.<br />
+    ///     (VI) Có giao dịch trong đoạn cần khóa còn số dư trống; chỗ trống là ngày của giao dịch đầu tiên như vậy, dạng
+    ///     yyyy-MM-dd.
+    /// </summary>
+    public const string BalanceLockMissingBalanceFormat = "The balance of a transaction dated {0} is not calculated yet; try again later / Giao dịch ngày {0} chưa có số dư; hãy thử lại sau";
+    /// <summary>
+    ///     (EN) A lock request has no version, or one that is not the version returned with a transaction.<br />
+    ///     (VI) Yêu cầu khóa thiếu version, hoặc version không phải giá trị trả kèm giao dịch.
+    /// </summary>
+    public const string BalanceLockVersionRequired = "The version returned with the transaction is required / Phải gửi version được trả kèm giao dịch";
+    /// <summary>
+    ///     (EN) The target of a lock changed after the client read it.<br />
+    ///     (VI) Giao dịch đích của thao tác khóa đã đổi sau khi client đọc.
+    /// </summary>
+    public const string BalanceLockTargetChanged = "The transaction to lock to has changed; reload it and try again / Giao dịch cần khóa tới đã thay đổi; hãy tải lại rồi thử lại";
+    /// <summary>
+    ///     (EN) The lock target is before the marker, or the new marker of an unlock is not a locked transaction.<br />
+    ///     (VI) Đích khóa đứng trước mốc, hoặc mốc mới khi mở khóa không phải giao dịch đang khóa.
+    /// </summary>
+    public const string BalanceLockInvalidTarget = "Locking only moves forward, and unlocking can only move back to a locked transaction / Khóa chỉ tiến tới, và mở khóa chỉ lùi về một giao dịch đang khóa";
+    /// <summary>
+    ///     (EN) An unlock request sends the new marker blank.<br />
+    ///     (VI) Yêu cầu mở khóa gửi mốc mới để trống.
+    /// </summary>
+    public const string BalanceUnlockTransactionBlank = "transactionId is blank; leave the field out to unlock every transaction / transactionId đang để trống; bỏ hẳn field này để mở mọi giao dịch";
+    /// <summary>
+    ///     (EN) An unlock request has a body that is not a form.<br />
+    ///     (VI) Yêu cầu mở khóa có body không phải dạng form.
+    /// </summary>
+    public const string BalanceUnlockFormRequired = "An unlock request is sent as a form or without a body / Yêu cầu mở khóa phải gửi dạng form hoặc không có body";
 }

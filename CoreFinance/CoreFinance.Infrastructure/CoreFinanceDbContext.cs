@@ -1,6 +1,9 @@
+using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
+using CoreFinance.Domain.UnitOfWorks;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Configuration;
+using Npgsql;
 using Shared.EntityFramework.Extensions;
 
 #pragma warning disable CS8618, CS9264
@@ -90,6 +93,45 @@ public class CoreFinanceDbContext : DbContext
     public DbSet<IdempotencyRecord> IdempotencyRecords { get; set; }
 
     /// <summary>
+    ///     (EN) Saves the changes; a write refused by the balance lock triggers throws <see cref="BalanceLockException" />.
+    ///     <br />
+    ///     (VI) Lưu thay đổi; thao tác ghi bị trigger khóa số dư từ chối sẽ ném <see cref="BalanceLockException" />.
+    /// </summary>
+    public override async Task<int> SaveChangesAsync(bool acceptAllChangesOnSuccess,
+        CancellationToken cancellationToken = default)
+    {
+        try
+        {
+            return await base.SaveChangesAsync(acceptAllChangesOnSuccess, cancellationToken);
+        }
+        catch (Exception exception) when (TranslateBalanceLock(exception) is { } refusal)
+        {
+            throw refusal;
+        }
+    }
+
+    /// <summary>
+    ///     (EN) The refusal of a balance lock trigger (BL001 or BL002) behind an exception, or null. The database message is
+    ///     only the date locked through.<br />
+    ///     (VI) Lỗi từ chối của trigger khóa số dư (BL001 hoặc BL002) nằm sau exception, hoặc null. Thông báo từ cơ sở dữ
+    ///     liệu chỉ là ngày đã khóa tới.
+    /// </summary>
+    internal static BalanceLockException? TranslateBalanceLock(Exception exception)
+    {
+        if (exception.GetBaseException() is not PostgresException error)
+            return null;
+
+        return error.SqlState switch
+        {
+            "BL001" => new BalanceLockException(CoreFinanceErrorCodes.TransactionBalanceLocked,
+                string.Format(CoreFinanceMessages.TransactionBalanceLockedFormat, error.MessageText), exception),
+            "BL002" => new BalanceLockException(CoreFinanceErrorCodes.AccountHasLockedTransactions,
+                string.Format(CoreFinanceMessages.AccountHasLockedTransactionsFormat, error.MessageText), exception),
+            _ => null
+        };
+    }
+
+    /// <summary>
     ///     (EN) Configures the database context.<br />
     ///     (VI) Cấu hình ngữ cảnh cơ sở dữ liệu.
     /// </summary>
@@ -127,7 +169,9 @@ public class CoreFinanceDbContext : DbContext
         {
             // (EN) PostgreSQL xmin system column as row version, no physical column (see ExpectedTransaction below).
             // (VI) Cột hệ thống xmin của PostgreSQL làm row version, không có cột vật lý (xem ExpectedTransaction bên dưới).
-            entity.Property<uint>("xmin").IsRowVersion();
+            entity.Property(t => t.Version).IsRowVersion();
+
+            entity.Property(t => t.IsBalanceLocked).HasDefaultValue(false);
 
             entity.Property(t => t.DebtLinkPermanent).HasDefaultValue(false);
 

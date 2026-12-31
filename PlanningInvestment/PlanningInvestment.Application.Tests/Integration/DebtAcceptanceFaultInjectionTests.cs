@@ -99,6 +99,62 @@ public class DebtAcceptanceFaultInjectionTests
     }
 
     [Fact]
+    public async Task A_Payment_CoreFinance_Stored_Should_Be_Sent_Again_When_Its_Transaction_Was_Locked_Meanwhile()
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync();
+        var debt = await NewDebtAsync(user, "Borrow");
+        var key = Guid.NewGuid();
+        world.Faults.Break("/record", afterSend: true);
+        var payment = await PayAsync(user, debt, account, 300m, 0m, key);
+        payment.Text("status").Should().Be("Pending");
+        world.Faults.Clear();
+        await user.LockCoreBalanceAsync(account);
+        var rows = await user.CoreRowsAsync();
+        (await TryPayAsync(user, debt, account, 1m, 0m, Guid.NewGuid())).ShouldBeRefused(HttpStatusCode.Conflict, "transaction_balance_locked");
+
+        var resynced = await user.PostAsync($"/{debt}/payments/{payment.Id()}/resync");
+        var repeated = await PayAsync(user, debt, account, 300m, 0m, key);
+
+        (resynced.Status, resynced.Body.Text("status")).Should().Be((HttpStatusCode.OK, "Applied"));
+        (repeated.Id(), repeated.Text("status")).Should().Be((payment.Id(), "Applied"));
+        (await user.CoreRowsAsync()).Should().Equal(rows, "the stored transaction is found and no second one is written");
+        await ShouldBeAsync(user, debt, 700m, warns: false);
+    }
+
+    // The same accepted limit as for the start of the account; here the owner can also unlock the balance.
+    [Fact]
+    public async Task A_Waiting_Payment_In_The_Locked_Region_Should_Wait_Until_It_Is_Cancelled_Or_The_Region_Is_Unlocked()
+    {
+        await using var world = await DebtApiWorld.CreateAsync();
+        var user = world.NewUser();
+        var account = await user.CreateAccountAsync();
+        var debt = await NewDebtAsync(user, "Borrow");
+        world.Faults.Break("/record", afterSend: false);
+        var cancelled = (await PayAsync(user, debt, account, 300m, 0m, Guid.NewGuid())).Id();
+        var unlocked = (await PayAsync(user, debt, account, 200m, 0m, Guid.NewGuid())).Id();
+        world.Faults.Clear();
+        await user.LockCoreBalanceAsync(account);
+        var rows = await user.CoreRowsAsync();
+
+        foreach (var payment in new[] { cancelled, unlocked })
+            (await user.PostAsync($"/{debt}/payments/{payment}/resync")).ShouldBeRefused(HttpStatusCode.Conflict, "transaction_balance_locked");
+
+        (await HistoryAsync(user, debt)).Select(payment => payment.Text("status")).Should().Equal("Pending", "Pending");
+        await ShouldBeAsync(user, debt, 1000m, warns: true);
+        await world.Fixture.ExecuteAsync($"UPDATE debt_payments SET created_at = now() - interval '61 seconds' WHERE id = '{cancelled}'");
+        (await user.PostAsync($"/{debt}/payments/{cancelled}/cancel")).Status.Should().Be(HttpStatusCode.OK);
+        await ShouldBeAsync(user, debt, 1000m, warns: true);
+        (await user.CoreRowsAsync()).Should().Equal(rows);
+
+        await user.UnlockCoreBalanceAsync(account);
+        (await user.PostAsync($"/{debt}/payments/{unlocked}/resync")).Body.Text("status").Should().Be("Applied");
+        await ShouldBeAsync(user, debt, 800m, warns: false);
+        (await user.CoreRowsAsync()).Where(row => row.DebtId == debt).Should().ContainSingle().Which.DebtLinkId.Should().Be(unlocked);
+    }
+
+    [Fact]
     public async Task One_Payment_Sent_Many_Times_Should_Create_One_Transaction_And_Lower_The_Balance_Once()
     {
         await using var world = await DebtApiWorld.CreateAsync();

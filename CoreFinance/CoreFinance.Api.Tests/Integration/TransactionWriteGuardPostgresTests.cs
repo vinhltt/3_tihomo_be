@@ -414,10 +414,10 @@ public sealed class TransactionWriteGuardPostgresTests
 
     /// <summary>
     ///     (EN) While the account lock is held elsewhere, the debt writes (payment, disbursement, linking an existing
-    ///     transaction as either, debt delete) answer 409 `concurrency_conflict`, which the caller treats as temporary, and
-    ///     write nothing.<br />
+    ///     transaction as either, debt delete, debt close) answer 409 `concurrency_conflict`, which the caller treats as
+    ///     temporary, and write nothing.<br />
     ///     (VI) Khi khóa account đang bị giữ, các thao tác ghi nợ (thanh toán, giải ngân, liên kết giao dịch có sẵn làm
-    ///     một trong hai, xóa khoản) trả 409 `concurrency_conflict`, bên gọi coi là tạm thời, và không ghi gì.
+    ///     một trong hai, xóa khoản, đóng khoản) trả 409 `concurrency_conflict`, bên gọi coi là tạm thời, và không ghi gì.
     /// </summary>
     [Fact]
     public async Task Debt_Writes_Should_Return_409_ConcurrencyConflict_And_Write_Nothing_When_The_Lock_Wait_Times_Out()
@@ -432,6 +432,11 @@ public sealed class TransactionWriteGuardPostgresTests
         existing.Status.Should().Be(HttpStatusCode.OK, existing.Raw);
         var paid = await CreateTransactionAsync(api, accountId, OnInitDate, spent: 850m);
         var received = await CreateTransactionAsync(api, accountId, OnInitDate, spent: 0m, revenue: 5000m);
+        // Its own debt, so that close does not queue behind the delete on the debt lock.
+        var closedDebtId = Guid.NewGuid();
+        var recorded = await ReplyAsync(api.PostJsonAsync(PaymentPath(closedDebtId, Guid.NewGuid()),
+            PaymentBody(accountId, "2026-05-10")));
+        recorded.Status.Should().Be(HttpStatusCode.OK, recorded.Raw);
         var before = await SnapshotAsync(fixture);
         await using var held = await AccountLock.HoldAsync(fixture, api.UserId, accountId);
         var watch = Stopwatch.StartNew();
@@ -444,6 +449,7 @@ public sealed class TransactionWriteGuardPostgresTests
             ("disbursement", ReplyAsync(api.PostJsonAsync(DisbursementPath(Guid.NewGuid()),
                 DisbursementBody(accountId, "2026-05-10")))),
             ("delete debt", ReplyAsync(api.DeleteAsync($"{DebtRoute}/{debtId}"))),
+            ("close debt", ReplyAsync(api.PostJsonAsync($"{DebtRoute}/{closedDebtId}/close", new { }))),
             ("link payment", ReplyAsync(api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()),
                 PaymentLinkBody(paid)))),
             ("link disbursement", ReplyAsync(api.PostJsonAsync(DisbursementPath(Guid.NewGuid()),
@@ -460,11 +466,11 @@ public sealed class TransactionWriteGuardPostgresTests
     }
 
     /// <summary>
-    ///     (EN) Releasing a payment and closing a debt do not wait for the account lock.<br />
-    ///     (VI) Gỡ liên kết thanh toán và đóng khoản nợ không chờ khóa account.
+    ///     (EN) Releasing a payment does not wait for the account lock.<br />
+    ///     (VI) Gỡ liên kết thanh toán không chờ khóa account.
     /// </summary>
     [Fact]
-    public async Task Release_And_Close_Should_Not_Wait_For_The_Account_Lock()
+    public async Task Release_Should_Not_Wait_For_The_Account_Lock()
     {
         // Arrange
         await using var fixture = await Thm3PostgresFixture.CreateAsync();
@@ -472,23 +478,18 @@ public sealed class TransactionWriteGuardPostgresTests
         var accountId = await api.CreateAccountAsync("Release account");
         var debtId = Guid.NewGuid();
         var released = Guid.NewGuid();
-        foreach (var paymentId in new[] { released, Guid.NewGuid() })
-        {
-            var recorded = await ReplyAsync(api.PostJsonAsync(PaymentPath(debtId, paymentId),
-                PaymentBody(accountId, "2026-05-10")));
-            recorded.Status.Should().Be(HttpStatusCode.OK, recorded.Raw);
-        }
+        var recorded = await ReplyAsync(api.PostJsonAsync(PaymentPath(debtId, released),
+            PaymentBody(accountId, "2026-05-10")));
+        recorded.Status.Should().Be(HttpStatusCode.OK, recorded.Raw);
 
         await using var held = await AccountLock.HoldAsync(fixture, api.UserId, accountId);
         var watch = Stopwatch.StartNew();
 
         // Act
         var release = await ReplyAsync(api.PostJsonAsync($"{DebtRoute}/{debtId}/payments/{released}/release", new { }));
-        var close = await ReplyAsync(api.PostJsonAsync($"{DebtRoute}/{debtId}/close", new { }));
 
         // Assert
         release.Status.Should().Be(HttpStatusCode.OK, release.Raw);
-        close.Status.Should().Be(HttpStatusCode.OK, close.Raw);
         watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4.5));
     }
 

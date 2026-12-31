@@ -54,6 +54,25 @@ public class AccountService(
 
     /// <inheritdoc />
     /// <remarks>
+    ///     (EN) Returns an <see cref="AccountDetailViewModel" />, which carries the date and balance of the marker
+    ///     transaction of a locked account.<br />
+    ///     (VI) Trả <see cref="AccountDetailViewModel" />, kèm ngày và số dư của giao dịch mốc của account đang khóa.
+    /// </remarks>
+    public override async Task<AccountViewModel?> GetByIdAsync(Guid id)
+    {
+        var account = await _unitOfWork.Repository<Account, Guid>().GetByIdNoTrackingAsync(id);
+        if (account == null) return null;
+        var result = Mapper.Map<AccountDetailViewModel>(account);
+        if (account.LastLockedTransactionId is not { } markerId) return result;
+
+        var marker = await _unitOfWork.Repository<Transaction, Guid>().GetByIdNoTrackingAsync(markerId);
+        result.LastLockedDate = marker?.TransactionDate;
+        result.LastLockedBalance = marker?.Balance;
+        return result;
+    }
+
+    /// <inheritdoc />
+    /// <remarks>
     ///     (EN) Replaces the account under the lock of the transaction writes: an optional field left null is cleared.
     ///     InitDate may equal the stored day or be earlier; without a stored day, any day up to today (UTC+7).<br />
     ///     (VI) Thay toàn bộ account dưới cùng khóa với đường ghi giao dịch: field tùy chọn để null thì bị xóa. InitDate
@@ -66,6 +85,10 @@ public class AccountService(
     /// <exception cref="EntityNotFoundException">
     ///     (EN) The account is missing or outside owner scope.<br />
     ///     (VI) Account không tồn tại hoặc ngoài phạm vi owner.
+    /// </exception>
+    /// <exception cref="BalanceLockException">
+    ///     (EN) InitialBalance or InitDate changes on an account with locked transactions.<br />
+    ///     (VI) Đổi InitialBalance hoặc InitDate của account còn giao dịch khóa.
     /// </exception>
     /// <exception cref="ResourceLockTimeoutException">
     ///     (EN) The account is busy.<br />(VI) Account đang bận.
@@ -86,10 +109,14 @@ public class AccountService(
 
             var (initialBalance, initDate) = (entity.InitialBalance, entity.InitDate);
             Mapper.Map(request, entity);
+            // Both feed every balance of the account, the locked ones included.
+            var openingChanged = entity.InitialBalance != initialBalance || entity.InitDate != initDate;
+            if (openingChanged)
+                await writeGuard.EnsureNothingLockedAsync(entity);
             if (await _unitOfWork.Repository<Account, Guid>().UpdateAsync(entity) == 0)
                 throw new UpdateFailedException(CoreFinanceMessages.EntityUpdateFailed);
-            // Both feed every balance of the account, so it is recalculated from its first transaction.
-            if (entity.InitialBalance != initialBalance || entity.InitDate != initDate)
+            // A new opening changes every balance, so the account is recalculated from its first transaction.
+            if (openingChanged)
                 await writeGuard.MarkForRecalculationAsync(id, null);
 
             var result = Mapper.Map<AccountViewModel>(entity);
@@ -113,6 +140,10 @@ public class AccountService(
     ///     (EN) The account is missing or outside owner scope; nothing is deleted.<br />
     ///     (VI) Account không tồn tại hoặc ngoài phạm vi owner; không xóa gì.
     /// </exception>
+    /// <exception cref="BalanceLockException">
+    ///     (EN) The account has locked transactions; nothing is deleted.<br />
+    ///     (VI) Account còn giao dịch khóa; không xóa gì.
+    /// </exception>
     /// <exception cref="ResourceLockTimeoutException">
     ///     (EN) The account is busy; nothing is deleted.<br />(VI) Account đang bận; không xóa gì.
     /// </exception>
@@ -124,7 +155,8 @@ public class AccountService(
             // Lock before the read: a PUT saves every column, the deletion mark it read included.
             await writeGuard.LockAccountsAsync([id]);
             // The repository delete finds the account by key alone, so the owner-scoped read comes first.
-            await RequireOwnedAsync(id);
+            var entity = await RequireOwnedAsync(id);
+            await writeGuard.EnsureNothingLockedAsync(entity);
             var affected = await base.DeleteSoftAsync(id);
             await trans.CommitAsync();
             return affected;
