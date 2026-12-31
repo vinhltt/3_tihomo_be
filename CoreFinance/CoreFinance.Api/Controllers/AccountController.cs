@@ -164,22 +164,39 @@ public class AccountController(
 
     /// <summary>
     ///     (EN) Moves the marker back to a locked transaction, or unlocks all without one. Answers 200 with the account
-    ///     detail; 404 {code,message} when the account or the transaction cannot be reached, 409 {code,message} when the
-    ///     transaction is not locked or the account is busy.<br />
-    ///     (VI) Dời mốc lùi về một giao dịch đang khóa, hoặc mở toàn bộ khi không gửi. Trả 200 kèm chi tiết account; 404
-    ///     {code,message} khi không tới được account hoặc giao dịch, 409 {code,message} khi giao dịch không ở trạng thái khóa
-    ///     hoặc account đang bận.
+    ///     detail; 400 when transactionId is sent blank or the body is not a form, before anything is read; 404
+    ///     {code,message} when the account or the transaction cannot be reached, 409 {code,message} when the transaction is
+    ///     not locked or the account is busy.<br />
+    ///     (VI) Dời mốc lùi về một giao dịch đang khóa, hoặc mở toàn bộ khi không gửi. Trả 200 kèm chi tiết account; 400 khi
+    ///     gửi transactionId để trống hoặc body không phải dạng form, trước khi đọc bất cứ gì; 404 {code,message} khi không
+    ///     tới được account hoặc giao dịch, 409 {code,message} khi giao dịch không ở trạng thái khóa hoặc account đang bận.
     /// </summary>
     /// <param name="id">(EN) The account.<br />(VI) Account.</param>
     /// <param name="request">(EN) The new last locked transaction.<br />(VI) Giao dịch khóa cuối mới.</param>
     /// <param name="cancellationToken">(EN) Cancels the request.<br />(VI) Hủy yêu cầu.</param>
     [HttpPost("{id}/unlock-balance")]
     [ProducesResponseType(typeof(AccountDetailViewModel), StatusCodes.Status200OK)]
+    [ProducesResponseType(StatusCodes.Status400BadRequest)]
     [ProducesResponseType(StatusCodes.Status404NotFound)]
     [ProducesResponseType(StatusCodes.Status409Conflict)]
     public async Task<ActionResult> UnlockBalanceAsync(Guid id, [FromForm] BalanceUnlockRequest request,
         CancellationToken cancellationToken)
     {
+        // A null transaction unlocks everything, and binding also gives null for a blank value or a body that is not a
+        // form, so both are refused here.
+        if (Request.HasFormContentType)
+        {
+            if (request.TransactionId == null && Request.Form.ContainsKey("transactionId"))
+                ModelState.AddModelError("transactionId", CoreFinanceMessages.BalanceUnlockTransactionBlank);
+        }
+        // One byte tells whether there is a body; a JSON body may come without Content-Length.
+        else if (await Request.Body.ReadAsync(new byte[1], cancellationToken) > 0)
+        {
+            ModelState.AddModelError(string.Empty, CoreFinanceMessages.BalanceUnlockFormRequired);
+        }
+
+        if (!ModelState.IsValid) return ValidationProblem(ModelState);
+
         await balanceLockService.UnlockAsync(id, request, cancellationToken);
         return await GetById(id);
     }

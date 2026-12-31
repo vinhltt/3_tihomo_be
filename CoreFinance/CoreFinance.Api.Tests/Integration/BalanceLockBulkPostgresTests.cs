@@ -401,14 +401,4 @@ public sealed class BalanceLockBulkPostgresTests
             CoreFinanceMessages.TransactionBalanceLockedFormat, BalanceLockWritePathPostgresTests.LockedThrough));
         RowIndexes(reply).Should().Equal(rowIndexes);
     }
-
-    // Only the current time is controlled: timers stay real.
-    private sealed class TestClock : TimeProvider
-    {
-        private long _utcTicks = DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond;
-
-        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _utcTicks), TimeSpan.Zero);
-
-        public void Advance(TimeSpan by) => Interlocked.Add(ref _utcTicks, by.Ticks);
-    }
 }

@@ -6,6 +6,7 @@ using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using CoreFinance.Api.BackgroundServices;
+using CoreFinance.Domain.Constants;
 using Microsoft.IdentityModel.Tokens;
 using Npgsql;
 using NpgsqlTypes;
@@ -276,35 +277,50 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
 
     /// <summary>
     ///     (EN) With the marker on the second row, a lock is refused with one 409 code per cause and changes nothing. With
-    ///     several causes the order is: target before the marker, version, pending or missing balance, statement balance.
-    ///     A missing or wrong balance is reported with the business date of the first such row and without amounts.<br />
+    ///     several causes the order is: target before the marker, version, failed recalculation, missing balance, pending
+    ///     recalculation, statement balance. A missing or wrong balance is reported with the business date of the first such
+    ///     row and without amounts; a failed recalculation that starts after the target changes no message.<br />
     ///     (VI) Với mốc ở dòng thứ hai, khóa bị từ chối bằng một mã 409 cho mỗi nguyên nhân và không đổi gì. Khi có nhiều
-    ///     nguyên nhân, thứ tự là: đích trước mốc, version, chờ tính hoặc số dư trống, số sao kê. Số dư trống hoặc lệch
-    ///     được báo kèm ngày nghiệp vụ của dòng vi phạm đầu tiên và không nêu số tiền.
+    ///     nguyên nhân, thứ tự là: đích trước mốc, version, tính lại lỗi, số dư trống, chờ tính lại, số sao kê. Số dư trống
+    ///     hoặc lệch được báo kèm ngày nghiệp vụ của dòng vi phạm đầu tiên và không nêu số tiền; lần tính lại lỗi bắt đầu
+    ///     sau đích không đổi thông báo nào.
     /// </summary>
     /// <param name="faults">(EN) What is wrong, space separated.<br />(VI) Những gì sai, cách nhau bởi dấu cách.</param>
     /// <param name="code">(EN) The expected code.<br />(VI) Mã mong đợi.</param>
+    /// <param name="expected">
+    ///     (EN) The expected message, or its format when it names a date.<br />
+    ///     (VI) Thông báo mong đợi, hoặc định dạng của nó khi có nêu ngày.
+    /// </param>
     /// <param name="date">(EN) The date the message names, if any.<br />(VI) Ngày thông báo nêu, nếu có.</param>
     [Theory]
-    [InlineData("mark-on-target", Pending, null)]
-    [InlineData("mark-before-target", Pending, null)]
-    [InlineData("mark-before-marker", Pending, null)]
-    [InlineData("mark-without-date", Pending, null)]
-    [InlineData("failed-mark", Pending, null)]
-    [InlineData("null-balance-middle", Pending, "2026-03-10")]
-    [InlineData("null-balance-target", Pending, "2026-03-15")]
-    [InlineData("null-balance-target null-balance-middle", Pending, "2026-03-10")]
-    [InlineData("statement-differs-middle", Mismatch, "2026-03-10")]
-    [InlineData("statement-differs-target", Mismatch, "2026-03-15")]
-    [InlineData("statement-differs-target statement-differs-middle", Mismatch, "2026-03-10")]
-    [InlineData("target-before-marker", InvalidTarget, null)]
-    [InlineData("target-before-marker stale-version", InvalidTarget, null)]
-    [InlineData("stale-version", TargetChanged, null)]
-    [InlineData("stale-version mark-on-target", TargetChanged, null)]
-    [InlineData("stale-version statement-differs-middle", TargetChanged, null)]
-    [InlineData("mark-on-target statement-differs-middle", Pending, null)]
-    [InlineData("null-balance-target statement-differs-middle", Pending, "2026-03-15")]
-    public async Task LockTo_Should_Refuse_And_Change_Nothing(string faults, string code, string? date)
+    [InlineData("mark-on-target", Pending, CoreFinanceMessages.BalanceLockPending, null)]
+    [InlineData("mark-before-target", Pending, CoreFinanceMessages.BalanceLockPending, null)]
+    [InlineData("mark-before-marker", Pending, CoreFinanceMessages.BalanceLockPending, null)]
+    [InlineData("mark-without-date", Pending, CoreFinanceMessages.BalanceLockPending, null)]
+    [InlineData("null-balance-middle", Pending, CoreFinanceMessages.BalanceLockMissingBalanceFormat, "2026-03-10")]
+    [InlineData("null-balance-target", Pending, CoreFinanceMessages.BalanceLockMissingBalanceFormat, "2026-03-15")]
+    [InlineData("null-balance-target null-balance-middle", Pending,
+        CoreFinanceMessages.BalanceLockMissingBalanceFormat, "2026-03-10")]
+    [InlineData("mark-on-target null-balance-middle", Pending, CoreFinanceMessages.BalanceLockMissingBalanceFormat,
+        "2026-03-10")]
+    [InlineData("failed-mark-after-target null-balance-middle", Pending,
+        CoreFinanceMessages.BalanceLockMissingBalanceFormat, "2026-03-10")]
+    [InlineData("statement-differs-middle", Mismatch, CoreFinanceMessages.BalanceLockMismatchFormat, "2026-03-10")]
+    [InlineData("statement-differs-target", Mismatch, CoreFinanceMessages.BalanceLockMismatchFormat, "2026-03-15")]
+    [InlineData("statement-differs-target statement-differs-middle", Mismatch,
+        CoreFinanceMessages.BalanceLockMismatchFormat, "2026-03-10")]
+    [InlineData("target-before-marker", InvalidTarget, CoreFinanceMessages.BalanceLockInvalidTarget, null)]
+    [InlineData("target-before-marker stale-version", InvalidTarget, CoreFinanceMessages.BalanceLockInvalidTarget,
+        null)]
+    [InlineData("stale-version", TargetChanged, CoreFinanceMessages.BalanceLockTargetChanged, null)]
+    [InlineData("stale-version mark-on-target", TargetChanged, CoreFinanceMessages.BalanceLockTargetChanged, null)]
+    [InlineData("stale-version failed-mark", TargetChanged, CoreFinanceMessages.BalanceLockTargetChanged, null)]
+    [InlineData("stale-version statement-differs-middle", TargetChanged,
+        CoreFinanceMessages.BalanceLockTargetChanged, null)]
+    [InlineData("mark-on-target statement-differs-middle", Pending, CoreFinanceMessages.BalanceLockPending, null)]
+    [InlineData("null-balance-target statement-differs-middle", Pending,
+        CoreFinanceMessages.BalanceLockMissingBalanceFormat, "2026-03-15")]
+    public async Task LockTo_Should_Refuse_And_Change_Nothing(string faults, string code, string expected, string? date)
     {
         // Arrange
         var clock = new TestClock();
@@ -325,6 +341,7 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
 
         // Assert
         var message = AssertError(reply, HttpStatusCode.Conflict, code, faults);
+        message.Should().Be(string.Format(CultureInfo.InvariantCulture, expected, date), faults);
         if (date != null)
         {
             message.Should().Contain(date);
@@ -336,12 +353,100 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
     }
 
     /// <summary>
+    ///     (EN) When the recalculation of the region to lock has failed, the 409 stays balance_lock_pending and its message,
+    ///     in English and Vietnamese, asks the user to request a recalculation, also when a balance of the region is missing
+    ///     or differs from the statement; nothing changes.<br />
+    ///     (VI) Khi việc tính lại đoạn cần khóa đã lỗi, mã 409 vẫn là balance_lock_pending và thông báo, bằng tiếng Anh và
+    ///     tiếng Việt, bảo người dùng yêu cầu tính lại, kể cả khi trong đoạn còn số dư trống hoặc lệch số sao kê; không gì
+    ///     đổi.
+    /// </summary>
+    /// <param name="faults">(EN) What is wrong, space separated.<br />(VI) Những gì sai, cách nhau bởi dấu cách.</param>
+    [Theory]
+    [InlineData("failed-mark")]
+    [InlineData("failed-mark-on-target")]
+    [InlineData("failed-mark-before-marker")]
+    [InlineData("failed-mark-without-date")]
+    [InlineData("failed-mark null-balance-middle")]
+    [InlineData("failed-mark null-balance-target")]
+    [InlineData("failed-mark statement-differs-middle")]
+    public async Task LockTo_Should_Ask_For_A_Recalculation_When_It_Has_Failed(string faults)
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("lock-api-failed");
+        var ledger = await SeedAsync(fixture, clock, api);
+        await LockThroughAsync(api, ledger.Account, ledger.Rows[1]);
+        foreach (var fault in faults.Split(' '))
+            await ApplyAsync(fixture, ledger, fault);
+        var version = await VersionAsync(api, ledger.Rows[3]);
+        var before = await ScalarAsync(fixture, SnapshotSql);
+
+        // Act
+        var reply = await LockAsync(api, ledger.Account, ledger.Rows[3], version);
+
+        // Assert
+        var message = AssertError(reply, HttpStatusCode.Conflict, Pending, faults);
+        message.Should().Be(CoreFinanceMessages.BalanceLockRecalculationFailed, faults);
+        var languages = message.Split(" / ");
+        languages.Should().HaveCount(2);
+        languages[0].Should().ContainEquivalentOf("request").And.ContainEquivalentOf("recalculat");
+        languages[1].Should().ContainEquivalentOf("yêu cầu tính lại");
+        (await ScalarAsync(fixture, SnapshotSql)).Should().Be(before);
+        await AssertLockedAsync(fixture, ledger, 2);
+    }
+
+    /// <summary>
+    ///     (EN) A version that is no longer current is refused before any flag is written: no statement that sets
+    ///     is_balance_locked runs, whereas the lock with the current version runs one.<br />
+    ///     (VI) Version đã cũ bị từ chối trước khi ghi cờ: không câu lệnh nào đặt is_balance_locked được chạy, còn lệnh khóa
+    ///     với version hiện tại thì có.
+    /// </summary>
+    [Fact]
+    public async Task LockTo_With_A_Stale_Version_Should_Not_Write_Any_Flag()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("lock-api-stale");
+        var ledger = await SeedAsync(fixture, clock, api);
+        await LockThroughAsync(api, ledger.Account, ledger.Rows[1]);
+        var stale = await VersionAsync(api, ledger.Rows[3]);
+        await SetRowAsync(fixture, ledger.Rows[3], "description = 'Changed since read'");
+        var current = await VersionAsync(api, ledger.Rows[3]);
+        // A sequence is not rolled back, so it also counts the statements of a refused lock.
+        await fixture.ExecuteSqlAsync(
+            "CREATE SEQUENCE flag_statements; " +
+            "CREATE FUNCTION count_flag_statement() RETURNS trigger LANGUAGE plpgsql AS " +
+            "$$ BEGIN PERFORM nextval('flag_statements'); RETURN NULL; END $$; " +
+            "CREATE TRIGGER count_flag_statement BEFORE UPDATE OF is_balance_locked ON transactions " +
+            "FOR EACH STATEMENT EXECUTE FUNCTION count_flag_statement()");
+        const string statementsSql =
+            "SELECT (CASE WHEN is_called THEN last_value ELSE 0 END)::text FROM flag_statements";
+
+        // Act
+        var refused = await LockAsync(api, ledger.Account, ledger.Rows[3], stale);
+
+        // Assert
+        AssertError(refused, HttpStatusCode.Conflict, TargetChanged, "a stale version");
+        (await ScalarAsync(fixture, statementsSql)).Should().Be("0");
+
+        // Act
+        var (status, body) = await LockAsync(api, ledger.Account, ledger.Rows[3], current);
+
+        // Assert
+        status.Should().Be(HttpStatusCode.OK, body);
+        (await ScalarAsync(fixture, statementsSql)).Should().NotBe("0", "the counter sees the statement of a lock");
+    }
+
+    /// <summary>
     ///     (EN) What lies after the target, an up to date mark and a statement balance equal to the balance do not block a
     ///     lock.<br />
     ///     (VI) Những gì nằm sau đích, dấu đã cập nhật và số sao kê bằng số dư không chặn việc khóa.
     /// </summary>
     [Theory]
     [InlineData("mark-after-target")]
+    [InlineData("failed-mark-after-target")]
     [InlineData("up-to-date-mark")]
     [InlineData("statement-matches")]
     [InlineData("statement-differs-after-target")]
@@ -486,15 +591,22 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
     }
 
     /// <summary>
-    ///     (EN) Unlock without a transaction, with no body or an empty form, frees every row and clears the marker whatever
-    ///     the state of the recalculation; on an account with nothing locked it succeeds and writes nothing.<br />
-    ///     (VI) Unlock không gửi giao dịch, không body hoặc form rỗng, mở mọi dòng và xóa mốc dù việc tính lại ở trạng thái
-    ///     nào; với account chưa khóa gì thì thành công và không ghi gì.
+    ///     (EN) Unlock without a transaction (no body, an empty body named as JSON, an empty form, or a URL encoded or
+    ///     multipart form without the field) frees every row and clears the marker whatever the state of the
+    ///     recalculation; on an account with nothing locked it succeeds and writes nothing.<br />
+    ///     (VI) Unlock không gửi giao dịch (không body, body rỗng khai là JSON, form rỗng, hoặc form URL encoded hay
+    ///     multipart không có field đó) mở mọi dòng và xóa mốc dù việc tính lại ở trạng thái nào; với account chưa khóa gì
+    ///     thì thành công và không ghi gì.
     /// </summary>
+    /// <param name="body">(EN) What is sent.<br />(VI) Nội dung gửi lên.</param>
+    /// <param name="mark">(EN) The state of the recalculation.<br />(VI) Trạng thái tính lại.</param>
     [Theory]
-    [InlineData(false, BalanceRecalculationStatus.Pending)]
-    [InlineData(true, BalanceRecalculationStatus.Error)]
-    public async Task Unlock_Should_Free_Every_Row_Without_A_Transaction(bool emptyForm,
+    [InlineData("none", BalanceRecalculationStatus.Pending)]
+    [InlineData("empty-form", BalanceRecalculationStatus.Error)]
+    [InlineData("form-without-field", BalanceRecalculationStatus.Pending)]
+    [InlineData("multipart-without-field", BalanceRecalculationStatus.Error)]
+    [InlineData("empty-json", BalanceRecalculationStatus.Pending)]
+    public async Task Unlock_Should_Free_Every_Row_Without_A_Transaction(string body,
         BalanceRecalculationStatus mark)
     {
         // Arrange
@@ -506,9 +618,16 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
         await LockThroughAsync(api, ledger.Account, ledger.Rows[4]);
         await SetMarkAsync(fixture, ledger.Account, mark, null);
 
-        Task<(HttpStatusCode Status, string Body)> UnlockEverythingAsync() => SendAsync(emptyForm
-            ? UnlockRequestAsync(api, ledger.Account, null)
-            : http.PostAsync(UnlockRoute(ledger.Account), null));
+        Task<(HttpStatusCode Status, string Body)> UnlockEverythingAsync() =>
+            SendAsync(http.PostAsync(UnlockRoute(ledger.Account), body switch
+            {
+                "none" => null,
+                "empty-form" => new FormUrlEncodedContent(new Dictionary<string, string>()),
+                "form-without-field" => new FormUrlEncodedContent(Field("note", "unlock all")),
+                "multipart-without-field" => new MultipartFormDataContent { { new StringContent("unlock all"), "note" } },
+                "empty-json" => new StringContent("", Encoding.UTF8, "application/json"),
+                _ => throw new ArgumentOutOfRangeException(nameof(body), body, null)
+            }));
 
         // Act
         var reply = await UnlockEverythingAsync();
@@ -528,6 +647,98 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
         AssertNoLockFields(again.Body);
         AssertError(toRow, HttpStatusCode.Conflict, InvalidTarget, "nothing is locked");
         (await ScalarAsync(fixture, SnapshotSql)).Should().Be(before);
+    }
+
+    /// <summary>
+    ///     (EN) A transactionId that is sent but is empty or only whitespace, in a URL encoded or a multipart form, is 400
+    ///     with a validation problem on transactionId and unlocks nothing; a missing account gets the same answer.<br />
+    ///     (VI) transactionId có gửi nhưng trống hoặc chỉ có khoảng trắng, trong form URL encoded hoặc multipart, trả 400
+    ///     với validation problem trên transactionId và không mở gì; account không tồn tại cũng trả như vậy.
+    /// </summary>
+    /// <param name="field">(EN) The name of the field as sent.<br />(VI) Tên field như khi gửi.</param>
+    /// <param name="value">(EN) The blank value.<br />(VI) Giá trị trống.</param>
+    /// <param name="multipart">(EN) Sends a multipart form.<br />(VI) Gửi form multipart.</param>
+    [Theory]
+    [InlineData("transactionId", "", false)]
+    [InlineData("transactionId", "   ", false)]
+    [InlineData("transactionId", "\t\r\n", false)]
+    [InlineData("TransactionId", "", false)]
+    [InlineData("transactionId", "", true)]
+    [InlineData("transactionId", "   ", true)]
+    public async Task Unlock_Should_Answer_400_And_Free_Nothing_For_A_Blank_Transaction(string field, string value,
+        bool multipart)
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        var http = NewClient(fixture);
+        using var api = BackendFinanceClient.Authenticate(http, await fixture.LoginTokenAsync("lock-api-blank"));
+        var ledger = await SeedAsync(fixture, clock, api);
+        await LockThroughAsync(api, ledger.Account, ledger.Rows[4]);
+        var before = await ScalarAsync(fixture, SnapshotSql);
+
+        HttpContent Form() => multipart
+            ? new MultipartFormDataContent { { new StringContent(value), field } }
+            : new FormUrlEncodedContent(Field(field, value));
+
+        // Act
+        var reply = await SendAsync(http.PostAsync(UnlockRoute(ledger.Account), Form()));
+        var missing = await SendAsync(http.PostAsync(UnlockRoute(Guid.NewGuid()), Form()));
+
+        // Assert
+        foreach (var refused in new[] { reply, missing })
+            AssertValidationProblem(refused).Should().ContainSingle()
+                .Which.Should().BeEquivalentTo("transactionId");
+        (await ScalarAsync(fixture, SnapshotSql)).Should().Be(before);
+        await AssertLockedAsync(fixture, ledger, 5);
+    }
+
+    /// <summary>
+    ///     (EN) A body with content that is not a form (JSON with a known or an unknown length, plain text, or no content
+    ///     type) is 400 with a validation problem and unlocks nothing; a missing account gets the same status.<br />
+    ///     (VI) Body có nội dung mà không phải form (JSON biết hoặc không biết trước độ dài, văn bản thuần, hoặc không có
+    ///     content type) trả 400 với validation problem và không mở gì; account không tồn tại cũng trả cùng mã.
+    /// </summary>
+    /// <param name="body">(EN) What is sent.<br />(VI) Nội dung gửi lên.</param>
+    [Theory]
+    [InlineData("json")]
+    [InlineData("json-empty-object")]
+    [InlineData("json-without-length")]
+    [InlineData("text")]
+    [InlineData("no-content-type")]
+    public async Task Unlock_Should_Answer_400_And_Free_Nothing_For_A_Body_That_Is_Not_A_Form(string body)
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        var http = NewClient(fixture);
+        using var api = BackendFinanceClient.Authenticate(http, await fixture.LoginTokenAsync("lock-api-body"));
+        var ledger = await SeedAsync(fixture, clock, api);
+        await LockThroughAsync(api, ledger.Account, ledger.Rows[4]);
+        var before = await ScalarAsync(fixture, SnapshotSql);
+        // A client that sends this wants the marker back on row 1, not everything unlocked.
+        var request = new { transactionId = ledger.Rows[1] };
+
+        HttpContent Content() => body switch
+        {
+            "json" => new StringContent(JsonSerializer.Serialize(request), Encoding.UTF8, "application/json"),
+            "json-empty-object" => new StringContent("{}", Encoding.UTF8, "application/json"),
+            // JsonContent does not announce its length, like PostAsJsonAsync.
+            "json-without-length" => JsonContent.Create(request),
+            "text" => new StringContent($"transactionId={ledger.Rows[1]}", Encoding.UTF8, "text/plain"),
+            "no-content-type" => new ByteArrayContent(Encoding.UTF8.GetBytes(JsonSerializer.Serialize(request))),
+            _ => throw new ArgumentOutOfRangeException(nameof(body), body, null)
+        };
+
+        // Act
+        var reply = await SendAsync(http.PostAsync(UnlockRoute(ledger.Account), Content()));
+        var missing = await SendAsync(http.PostAsync(UnlockRoute(Guid.NewGuid()), Content()));
+
+        // Assert
+        AssertValidationProblem(reply).Should().NotBeEmpty();
+        AssertValidationProblem(missing).Should().NotBeEmpty();
+        (await ScalarAsync(fixture, SnapshotSql)).Should().Be(before);
+        await AssertLockedAsync(fixture, ledger, 5);
     }
 
     // ------------------------------------------------------------------ owner and sign-in
@@ -738,7 +949,7 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
 
         // Act
         var locking = LockAsync(api, ledger.Account, ledger.Rows[2], version);
-        await WaitForLockWaitersAsync(fixture, 1, locking);
+        await BalanceLockWritePathPostgresTests.WaitForLockWaitersAsync(fixture, 1, locking);
         await writer.CommitAsync();
         var reply = await locking;
 
@@ -776,7 +987,7 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
             await HoldAccountLockAsync(connection, holder, api.UserId, ledger.Account);
             first = LockAsync(api, ledger.Account, ledger.Rows[near], nearVersion);
             second = LockAsync(api, ledger.Account, ledger.Rows[far], farVersion);
-            await WaitForLockWaitersAsync(fixture, 2, first, second);
+            await BalanceLockWritePathPostgresTests.WaitForLockWaitersAsync(fixture, 2, first, second);
         }
 
         var nearReply = await first;
@@ -922,6 +1133,15 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
         return message!;
     }
 
+    // A 400 ValidationProblemDetails; returns the names of its fields.
+    private static List<string> AssertValidationProblem((HttpStatusCode Status, string Body) reply)
+    {
+        reply.Status.Should().Be(HttpStatusCode.BadRequest, reply.Body);
+        var root = Json(reply.Body);
+        root.GetProperty("status").GetInt32().Should().Be(400);
+        return root.GetProperty("errors").EnumerateObject().Select(error => error.Name).ToList();
+    }
+
     // The account detail with the marker on the given row of the ledger, whose stored date is its business date.
     private static void AssertDetail(string body, Ledger ledger, int marker)
     {
@@ -1053,6 +1273,10 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
             "mark-before-marker" => MarkAsync(BalanceRecalculationStatus.Pending, Rows[0].Date),
             "mark-without-date" => MarkAsync(BalanceRecalculationStatus.Pending, null),
             "failed-mark" => MarkAsync(BalanceRecalculationStatus.Error, Rows[2].Date),
+            "failed-mark-on-target" => MarkAsync(BalanceRecalculationStatus.Error, Rows[3].Date),
+            "failed-mark-before-marker" => MarkAsync(BalanceRecalculationStatus.Error, Rows[0].Date),
+            "failed-mark-without-date" => MarkAsync(BalanceRecalculationStatus.Error, null),
+            "failed-mark-after-target" => MarkAsync(BalanceRecalculationStatus.Error, Rows[3].Date.AddSeconds(1)),
             "mark-after-target" => MarkAsync(BalanceRecalculationStatus.Pending, Rows[3].Date.AddSeconds(1)),
             "up-to-date-mark" => MarkAsync(BalanceRecalculationStatus.UpToDate, Rows[0].Date),
             "null-balance-middle" => SetRowAsync(fixture, ledger.Rows[2], missing),
@@ -1117,29 +1341,5 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
         await hold.ExecuteNonQueryAsync();
     }
 
-    private static async Task WaitForLockWaitersAsync(Thm3PostgresFixture fixture, int count,
-        params Task[] operations)
-    {
-        var waited = Stopwatch.StartNew();
-        while (int.Parse(await ScalarAsync(fixture,
-                   "SELECT count(*)::text FROM pg_stat_activity WHERE datname = current_database() " +
-                   "AND wait_event_type = 'Lock'"), CultureInfo.InvariantCulture) < count)
-        {
-            operations.Should().NotContain(operation => operation.IsCompleted, "every operation must wait");
-            waited.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(20), "lock waiters are expected");
-            await Task.Delay(10);
-        }
-    }
-
     private sealed record Ledger(Guid Account, Guid[] Rows);
-
-    // Only the current time is controlled: timers stay real.
-    private sealed class TestClock : TimeProvider
-    {
-        private long _utcTicks = DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond;
-
-        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _utcTicks), TimeSpan.Zero);
-
-        public void Advance(TimeSpan by) => Interlocked.Add(ref _utcTicks, by.Ticks);
-    }
 }

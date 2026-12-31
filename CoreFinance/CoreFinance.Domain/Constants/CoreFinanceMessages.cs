@@ -602,10 +602,15 @@ public static class CoreFinanceMessages
     /// </summary>
     public const string BalanceLockMismatchFormat = "The statement balance of a transaction dated {0} differs from the calculated balance; fix it before locking / Giao dịch ngày {0} có số dư sao kê lệch số dư; hãy sửa trước khi khóa";
     /// <summary>
-    ///     (EN) The recalculation of the region to lock is pending or failed.<br />
-    ///     (VI) Đoạn cần khóa đang chờ tính lại hoặc tính lỗi.
+    ///     (EN) The recalculation of the region to lock is pending.<br />
+    ///     (VI) Đoạn cần khóa đang chờ tính lại.
     /// </summary>
     public const string BalanceLockPending = "Balances in the period to lock are not yet recalculated; try again later / Số dư trong đoạn cần khóa chưa tính lại xong; hãy thử lại sau";
+    /// <summary>
+    ///     (EN) The recalculation of the region to lock has failed and runs again only on request.<br />
+    ///     (VI) Việc tính lại đoạn cần khóa đã lỗi và chỉ chạy lại khi được yêu cầu.
+    /// </summary>
+    public const string BalanceLockRecalculationFailed = "The recalculation of balances in the period to lock has failed; request a recalculation before locking / Tính lại số dư trong đoạn cần khóa bị lỗi; hãy yêu cầu tính lại trước khi khóa";
     /// <summary>
     ///     (EN) A transaction in the region to lock has no balance; the placeholder is the date of the first one, as
     ///     yyyy-MM-dd.<br />
@@ -628,4 +633,14 @@ public static class CoreFinanceMessages
     ///     (VI) Đích khóa đứng trước mốc, hoặc mốc mới khi mở khóa không phải giao dịch đang khóa.
     /// </summary>
     public const string BalanceLockInvalidTarget = "Locking only moves forward, and unlocking can only move back to a locked transaction / Khóa chỉ tiến tới, và mở khóa chỉ lùi về một giao dịch đang khóa";
+    /// <summary>
+    ///     (EN) An unlock request sends the new marker blank.<br />
+    ///     (VI) Yêu cầu mở khóa gửi mốc mới để trống.
+    /// </summary>
+    public const string BalanceUnlockTransactionBlank = "transactionId is blank; leave the field out to unlock every transaction / transactionId đang để trống; bỏ hẳn field này để mở mọi giao dịch";
+    /// <summary>
+    ///     (EN) An unlock request has a body that is not a form.<br />
+    ///     (VI) Yêu cầu mở khóa có body không phải dạng form.
+    /// </summary>
+    public const string BalanceUnlockFormRequired = "An unlock request is sent as a form or without a body / Yêu cầu mở khóa phải gửi dạng form hoặc không có body";
 }

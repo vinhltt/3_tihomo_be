@@ -34,12 +34,13 @@ public class BalanceLockService(
         if (account.LastLockedTransactionId == transactionId) return;
         // The locked rows end at the marker, so a locked target is before it.
         if (target.IsBalanceLocked) throw InvalidTarget();
-
-        await accountBalances.SetLockedRowsAsync(accountId, transactionId, cancellationToken);
-        // Checked after the flags: from here on no other write changes the amounts that are checked.
+        // The target row is held, so its version can be checked before any flag is written.
         if (target.Version != request.Version)
             throw new BalanceLockException(CoreFinanceErrorCodes.BalanceLockTargetChanged,
                 CoreFinanceMessages.BalanceLockTargetChanged);
+
+        await accountBalances.SetLockedRowsAsync(accountId, transactionId, cancellationToken);
+        // Balances are checked after the flags: from here on no other write changes the amounts that are checked.
         await EnsureReconciledAsync(accountId, target.TransactionDate, cancellationToken);
         await accountBalances.SetLockMarkerAsync(accountId, transactionId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
@@ -78,19 +79,25 @@ public class BalanceLockService(
         var locked = unitOfWork.Repository<Transaction, Guid>().GetNoTrackingEntities()
             .Where(row => row.AccountId == accountId && row.IsBalanceLocked);
 
+        // A mark without a date starts at the first row. An account has at most one mark.
+        var mark = await unitOfWork.Repository<AccountBalanceState, Guid>().GetNoTrackingEntities()
+            .Where(state => state.AccountId == accountId &&
+                            state.Status != BalanceRecalculationStatus.UpToDate &&
+                            (state.RecalculateFrom == null || state.RecalculateFrom <= targetDate))
+            .Select(state => (BalanceRecalculationStatus?)state.Status)
+            .SingleOrDefaultAsync(cancellationToken);
+        // A failed recalculation is not retried, so waiting does not help: it comes before the missing balance.
+        if (mark == BalanceRecalculationStatus.Error)
+            throw new BalanceLockException(CoreFinanceErrorCodes.BalanceLockPending,
+                CoreFinanceMessages.BalanceLockRecalculationFailed);
+
         var missing = await locked.Where(row => row.Balance == null)
             .MinAsync(row => (DateTime?)row.TransactionDate, cancellationToken);
         if (missing is { } missingDate)
             throw new BalanceLockException(CoreFinanceErrorCodes.BalanceLockPending,
                 Dated(CoreFinanceMessages.BalanceLockMissingBalanceFormat, missingDate));
 
-        // A mark without a date starts at the first row.
-        var pending = await unitOfWork.Repository<AccountBalanceState, Guid>().GetNoTrackingEntities()
-            .AnyAsync(state => state.AccountId == accountId &&
-                               state.Status != BalanceRecalculationStatus.UpToDate &&
-                               (state.RecalculateFrom == null || state.RecalculateFrom <= targetDate),
-                cancellationToken);
-        if (pending)
+        if (mark != null)
             throw new BalanceLockException(CoreFinanceErrorCodes.BalanceLockPending,
                 CoreFinanceMessages.BalanceLockPending);
 

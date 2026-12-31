@@ -734,7 +734,7 @@ public sealed class BalanceLockWritePathPostgresTests
         return Json(reply.Body);
     }
 
-    private static async Task WaitForLockWaitersAsync(Thm3PostgresFixture fixture, int count,
+    internal static async Task WaitForLockWaitersAsync(Thm3PostgresFixture fixture, int count,
         params Task[] operations)
     {
         var waited = Stopwatch.StartNew();
@@ -784,14 +784,4 @@ public sealed class BalanceLockWritePathPostgresTests
 
     private sealed record Ledger(Guid Account, Guid First, Guid Marker, Guid After, Guid OtherAccount, Guid OtherRow,
         Guid Expected);
-
-    // Only the current time is controlled: timers stay real.
-    private sealed class TestClock : TimeProvider
-    {
-        private long _utcTicks = DateTime.UtcNow.Ticks / TimeSpan.TicksPerSecond * TimeSpan.TicksPerSecond;
-
-        public override DateTimeOffset GetUtcNow() => new(Interlocked.Read(ref _utcTicks), TimeSpan.Zero);
-
-        public void Advance(TimeSpan by) => Interlocked.Add(ref _utcTicks, by.Ticks);
-    }
 }
