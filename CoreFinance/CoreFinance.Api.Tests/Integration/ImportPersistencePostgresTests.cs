@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using System.Text.RegularExpressions;
 using CoreFinance.Api.Consumers;
 using CoreFinance.Api.Tests.Helpers;
 using CoreFinance.Application.Interfaces;
@@ -538,6 +539,137 @@ public sealed class ImportPersistencePostgresTests(
         (await host.DeadLettersAsync(20)).Should().HaveCount(20);
     }
 
+    // ------------------------------------------------------------------ balance lock
+
+    /// <summary>
+    ///     (EN) A batch with rows in the locked region writes nothing and is tried once; the result and the error queue name
+    ///     transaction_balance_locked and exactly those rows, without the locked date. After the unlock, the message sent
+    ///     back from the error queue is written under the same BatchId.<br />
+    ///     (VI) Lô có dòng trong đoạn khóa không ghi gì và chỉ thử một lần; kết quả và hàng lỗi nêu
+    ///     transaction_balance_locked và đúng các dòng đó, không kèm ngày khóa. Sau khi mở khóa, message chuyển lại từ hàng
+    ///     lỗi được ghi với cùng BatchId.
+    /// </summary>
+    [Fact]
+    public async Task Import_ShouldRefuseTheBatchUntilUnlocked_WhenRowsAreInTheLockedRegion()
+    {
+        // Arrange
+        await using var host = await ImportHost.StartAsync(database);
+        var owner = Guid.CreateVersion7();
+        var account = await database.AddAccountAsync(owner);
+        // Stored as UTC: 03:00 of 10 March in UTC+7.
+        var marker = await database.AddTransactionAsync(owner, account, new DateTime(2026, 3, 9, 20, 0, 0), 3, 0m);
+        await host.LockThroughAsync(owner, account, marker);
+        TransactionDataRow At(int day, int hour, int minute = 0, int second = 0)
+        {
+            var row = Row("locked region");
+            row.TransactionDate = new DateTime(2026, 3, day, hour, minute, second);
+            return row;
+        }
+
+        // The row at the instant of the marker gets a higher No, so it is after it.
+        var message = Upload(owner, account, At(20, 9), At(5, 9), At(10, 2, 59, 59), At(10, 3), At(9, 23));
+
+        // Act
+        await host.SendAsync(message);
+        var result = await host.ResultAsync(message);
+        var letter = await host.DeadLetterAsync(message);
+
+        // Assert
+        AssertRefused(result, message, "transaction_balance_locked", 1, 2, 4);
+        AssertDeadLetter(letter, "transaction_balance_locked");
+        Regex.Matches(letter.Header("MT-Fault-Message")!, @"\d+").Select(match => match.Value)
+            .Should().Equal("1", "2", "4");
+        string.Join('\n', letter.Headers.Values).Should().NotContain("2026-03-10");
+        host.Calls.Of(message).Should().ContainSingle();
+        (await host.SettledResultsAsync(message)).Should().ContainSingle();
+        (await database.TransactionsAsync(account)).Should().BeEmpty();
+        (await database.RecordsAsync(account)).Should().BeEmpty();
+
+        // Act
+        await host.UnlockAsync(owner, account);
+        await host.SendBackAsync(letter);
+        await WaitUntilAsync(() => host.Results(message).Count >= 2, Wait, "the second result");
+
+        // Assert
+        AssertSucceeded(host.Results(message)[1], message, 5);
+        (await database.TransactionsAsync(account)).Should().HaveCount(5);
+        (await database.RecordsAsync(account)).Should().ContainSingle()
+            .Which.IdempotencyKey.Should().Be(message.BatchId.ToString());
+    }
+
+    /// <summary>
+    ///     (EN) A batch that was written and locked afterwards is still answered with its success when it comes again, and
+    ///     writes nothing more, while the same rows under a new BatchId are refused.<br />
+    ///     (VI) Lô đã ghi rồi mới bị khóa vẫn được trả thành công khi đến lại và không ghi thêm, còn cùng các dòng với
+    ///     BatchId mới thì bị từ chối.
+    /// </summary>
+    [Fact]
+    public async Task Import_ShouldAnswerTheOldSuccess_WhenTheRowsWereLockedAfterTheWrite()
+    {
+        // Arrange
+        await using var host = await ImportHost.StartAsync(database);
+        var owner = Guid.CreateVersion7();
+        var account = await database.AddAccountAsync(owner);
+        var later = Row("later");
+        later.TransactionDate = new DateTime(2026, 3, 11, 9, 0, 0);
+        var message = Upload(owner, account, Row("earlier"), later);
+        await host.SendAsync(message);
+        AssertSucceeded(await host.ResultAsync(message), message, 2);
+        // A lock needs the balances of the rows.
+        await host.RecalculateAsync(owner, account);
+        var marker = (await database.TransactionsAsync(account)).Single(row => row.Description == "later");
+        await host.LockThroughAsync(owner, account, marker.Id);
+        var resent = Copy(message);
+        resent.CorrelationId = Guid.CreateVersion7();
+        var newBatch = Copy(message);
+        (newBatch.CorrelationId, newBatch.BatchId) = (Guid.CreateVersion7(), Guid.CreateVersion7());
+
+        // Act
+        await host.SendAsync(resent);
+        var again = await host.ResultAsync(resent);
+        await host.SendAsync(newBatch);
+        var refused = await host.ResultAsync(newBatch);
+
+        // Assert
+        AssertSucceeded(again, resent, 2);
+        // The later row would go after the marker, which has its instant and a lower No.
+        AssertRefused(refused, newBatch, "transaction_balance_locked", 0);
+        (await database.TransactionsAsync(account)).Should().HaveCount(2);
+        (await database.RecordsAsync(account)).Should().ContainSingle();
+    }
+
+    /// <summary>
+    ///     (EN) When the service accepts the rows and the lock trigger of the database refuses them, the code is kept, no row
+    ///     is named and the batch is tried once.<br />
+    ///     (VI) Khi service nhận các dòng còn trigger khóa của database từ chối, mã được giữ, không dòng nào được nêu và lô
+    ///     chỉ thử một lần.
+    /// </summary>
+    [Fact]
+    public async Task Import_ShouldRefuseWithoutRowIndexes_WhenTheLockTriggerRefusesTheWrite()
+    {
+        // Arrange
+        await using var host = await ImportHost.StartAsync(database);
+        var owner = Guid.CreateVersion7();
+        var account = await database.AddAccountAsync(owner);
+        var marker = await database.AddTransactionAsync(owner, account, new DateTime(2026, 3, 1, 9, 0, 0), 1, 0m);
+        await host.LockThroughAsync(owner, account, marker);
+        await database.BackdateInsertsAsync(account);
+        var message = Upload(owner, account, Row("after the marker"));
+
+        // Act
+        await host.SendAsync(message);
+        var result = await host.ResultAsync(message);
+        var letter = await host.DeadLetterAsync(message);
+
+        // Assert
+        AssertRefused(result, message, "transaction_balance_locked");
+        AssertDeadLetter(letter, "transaction_balance_locked");
+        letter.Header("MT-Fault-Message").Should().Be("transaction_balance_locked");
+        host.Calls.Of(message).Should().ContainSingle();
+        (await host.SettledResultsAsync(message)).Should().ContainSingle();
+        (await database.TransactionsAsync(account)).Should().BeEmpty();
+    }
+
     // ------------------------------------------------------------------ switch off and extract only
 
     /// <summary>
@@ -913,14 +1045,18 @@ public sealed class ImportPersistencePostgresTests(
             return account.Id;
         }
 
-        internal async Task AddTransactionAsync(Guid owner, Guid account, DateTime date, double no)
+        internal async Task<Guid> AddTransactionAsync(Guid owner, Guid account, DateTime date, double no,
+            decimal? balance = null)
         {
             await using var context = NewContext();
-            context.Transactions.Add(new Transaction
+            var transaction = new Transaction
             {
-                Id = Guid.CreateVersion7(), UserId = owner, AccountId = account, TransactionDate = date, No = no
-            });
+                Id = Guid.CreateVersion7(), UserId = owner, AccountId = account, TransactionDate = date, No = no,
+                Balance = balance
+            };
+            context.Transactions.Add(transaction);
             await context.SaveChangesAsync();
+            return transaction.Id;
         }
 
         internal async Task<List<Transaction>> TransactionsAsync(Guid account)
@@ -959,6 +1095,15 @@ public sealed class ImportPersistencePostgresTests(
             'BEGIN RAISE EXCEPTION ''refused %'', NEW.description; END';
             CREATE TRIGGER refuse_import BEFORE INSERT ON transactions FOR EACH ROW
             WHEN (NEW.account_id = '{account}') EXECUTE FUNCTION refuse_import();
+            """);
+
+        // Moves every insert on the account into its locked region after the service accepted it. Triggers of one event run
+        // in the order of their names, so this one runs before the lock trigger.
+        internal Task BackdateInsertsAsync(Guid account) => ExecuteAsync($"""
+            CREATE FUNCTION backdate_import() RETURNS trigger LANGUAGE plpgsql AS
+            'BEGIN NEW.transaction_date := timestamp ''2026-01-01''; RETURN NEW; END';
+            CREATE TRIGGER a_backdate_import BEFORE INSERT ON transactions FOR EACH ROW
+            WHEN (NEW.account_id = '{account}') EXECUTE FUNCTION backdate_import();
             """);
 
         // The first insert on the account stays busy for a while; a sequence is not rolled back, so later ones are not.
@@ -1186,6 +1331,33 @@ public sealed class ImportPersistencePostgresTests(
             await channel.BasicPublishAsync(_queue, string.Empty, true,
                 new BasicProperties { ContentType = "application/vnd.masstransit+json" },
                 Encoding.UTF8.GetBytes(envelope.ToJsonString()));
+        }
+
+        public Task LockThroughAsync(Guid owner, Guid account, Guid transaction) =>
+            AsOwnerAsync(owner, async services =>
+            {
+                var version = await services.GetRequiredService<CoreFinanceDbContext>().Transactions
+                    .Where(row => row.Id == transaction).Select(row => row.Version).SingleAsync();
+                await services.GetRequiredService<IBalanceLockService>()
+                    .LockAsync(account, transaction, new BalanceLockRequest { Version = version });
+            });
+
+        public Task UnlockAsync(Guid owner, Guid account) => AsOwnerAsync(owner, services =>
+            services.GetRequiredService<IBalanceLockService>().UnlockAsync(account, new BalanceUnlockRequest()));
+
+        // What the recalculation worker, which is off in this host, does for the mark of the account.
+        public Task RecalculateAsync(Guid owner, Guid account) => AsOwnerAsync(owner, async services =>
+        {
+            var dueAt = await services.GetRequiredService<CoreFinanceDbContext>().AccountBalanceStates
+                .Where(mark => mark.AccountId == account).Select(mark => mark.DueAt).SingleAsync();
+            await services.GetRequiredService<IBalanceRecalculationService>().RecalculateAsync(account, dueAt);
+        });
+
+        private async Task AsOwnerAsync(Guid owner, Func<IServiceProvider, Task> operation)
+        {
+            await using var scope = _factory.Services.CreateAsyncScope();
+            scope.ServiceProvider.GetRequiredService<CurrentUserContext>().InitializeBackgroundOwner(owner);
+            await operation(scope.ServiceProvider);
         }
 
         public void FailNextResult(UploadTransactionDataMessage message) =>

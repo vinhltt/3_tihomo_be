@@ -149,6 +149,9 @@ public sealed partial class ImportBatchProcessor(IServiceScopeFactory scopeFacto
         // The provider and EF Core wrap these errors, so every level is looked at.
         for (var current = exception; current != null; current = current.InnerException)
         {
+            // A refusal of the lock triggers holds the PostgreSQL error inside, so it is matched before that error.
+            if (current is BalanceLockException locked)
+                return Rejected(locked.Code, locked.RowIndexes);
             if (current is ResourceLockTimeoutException)
                 return new ImportBatchException(CoreFinanceErrorCodes.AccountBusy, [], true);
             if (IsLostConnection(current))

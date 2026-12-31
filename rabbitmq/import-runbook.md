@@ -173,7 +173,8 @@ Dòng đầu là ID, header `MT-Fault-Timestamp` và header `MT-Fault-Message` (
 | `account_not_found` | Account không có, đã xóa hoặc của owner khác | Sửa account rồi gửi lại, hoặc bên gửi sửa `AccountId` và xóa message lỗi |
 | `transaction_before_init_date` | Dòng trước ngày khởi tạo của account | Sửa ngày khởi tạo rồi gửi lại, hoặc bên gửi bỏ các dòng đó và xóa message lỗi |
 | `idempotency_key_reused` | `BatchId` đã ghi với nội dung hoặc account khác | Gửi lại không giúp gì. Xóa; muốn nhập thật thì tải lên như file mới |
-| `account_busy` | Account bị khóa qua cả 6 lần thử | Gửi lại |
+| `transaction_balance_locked` | Dòng nằm trong đoạn đã khóa số dư | [Mở khóa số dư rồi gửi lại](#mở-khóa-số-dư-rồi-gửi-lại), hoặc bên gửi bỏ các dòng đó và xóa message lỗi. Không có vị trí dòng khi trigger của database từ chối: tự so ngày của lô với mốc khóa |
+| `account_busy` | Thao tác khác giữ account qua cả 6 lần thử (không phải khóa số dư) | Gửi lại |
 | `persistence_error` | Mất kết nối database hoặc broker, hoặc database từ chối ghi | Tìm `ErrorType` trong log theo `correlation`. Hết sự cố kết nối thì gửi lại; lỗi khác phải sửa trước |
 
 ### Gửi lại một message
@@ -188,6 +189,44 @@ mq list
 Phải thấy `1 changed`. Thành công thì message không quay lại hàng lỗi và bên gửi nhận kết quả mới. Chưa sửa đúng thì nó quay lại với cùng ID và thời điểm mới.
 
 Gửi lại lần hai an toàn: ID không còn thì lệnh báo `0 changed`; nếu có bản sao khác cùng `BatchId` và cùng nội dung thì kết quả vẫn là thành công với số dòng cũ, không ghi thêm giao dịch.
+
+### Mở khóa số dư rồi gửi lại
+
+Mở khóa làm các dòng sau mốc mới sửa được và số dư của chúng được tính lại khi lô vào, nên kết quả đối chiếu của đoạn đó không còn được bảo vệ. Cần chủ account đồng ý và dùng token của họ. Chưa có màn hình; gọi API qua gateway:
+
+1. Tìm mốc mới: dòng đang khóa cuối cùng trước ngày sớm nhất (UTC+7) của lô. Không có dòng nào thì phải mở toàn bộ.
+
+   ```sql
+   SELECT id, transaction_date FROM transactions
+   WHERE account_id = '<AccountId>' AND is_balance_locked AND is_deleted IS NULL
+     AND transaction_date < timestamp '<yyyy-MM-dd>' - interval '7 hours'
+   ORDER BY transaction_date DESC, no IS NULL DESC, coalesce(no, 0) DESC, id DESC LIMIT 1;
+   ```
+
+2. Dời mốc về dòng đó. Muốn mở toàn bộ thì bỏ hẳn dòng `--data-urlencode`:
+
+   ```bash
+   GATEWAY=<URL gateway>; ACCOUNT=<AccountId>; MARKER=<id ở bước 1>
+   read -rs TOKEN
+   printf 'Authorization: Bearer %s' "$TOKEN" | curl -sS -w '\n%{http_code}\n' -H @- -X POST \
+     --data-urlencode "transactionId=$MARKER" \
+     "$GATEWAY/api/core-finance/account/$ACCOUNT/unlock-balance"
+   ```
+
+   **Gõ đúng `transactionId` và gửi trong form.** Bản chưa có commit `f8a8abc` của thm-30 hiểu tên sai, JSON gửi kèm content type của form, hoặc giá trị đặt trên query string là "mở toàn bộ" và vẫn trả 200. Bản có commit đó trả 400.
+
+3. Phải thấy 200 và `lastLockedTransactionId` đúng bằng `$MARKER` (không có trường này là đã mở toàn bộ). Lỡ mở quá thì khóa lại như bước 5 trước khi làm tiếp.
+4. `mq resend <ID>`. Lô bị từ chối không giữ `BatchId`, nên gửi lại cùng `BatchId` là được ghi. Lô đã ghi rồi mới bị khóa thì không cần mở: gửi lại vẫn nhận kết quả thành công cũ.
+5. Chờ số dư tính xong, đối chiếu rồi khóa lại tới dòng cần khóa. `version` lấy từ `GET $GATEWAY/api/core-finance/transaction/<TransactionId>` ngay trước khi khóa:
+
+   ```bash
+   printf 'Authorization: Bearer %s' "$TOKEN" | curl -sS -w '\n%{http_code}\n' -H @- -X POST \
+     --data-urlencode "version=<version>" \
+     "$GATEWAY/api/core-finance/account/$ACCOUNT/lock-balance/<TransactionId>"
+   unset TOKEN
+   ```
+
+   409 `balance_lock_pending` nghĩa là số dư chưa tính xong, `balance_lock_mismatch` là lệch số sao kê.
 
 ### Xóa
 
