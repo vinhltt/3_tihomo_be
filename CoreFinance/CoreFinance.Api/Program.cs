@@ -55,7 +55,6 @@ builder.Services.AddBalanceRecalculation(builder.Configuration);
 builder.Services.AddMassTransit(x =>
 {    // Add consumers
     x.AddConsumer<TransactionDataConsumer>();
-    x.AddConsumer<TransactionBatchConsumer>();
 
     x.SetKebabCaseEndpointNameFormatter();
 

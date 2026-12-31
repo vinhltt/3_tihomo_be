@@ -233,22 +233,6 @@ public class LogPrivacyTests
     }
 
     /// <summary>
-    ///     (EN) A batch with one valid and one failing row leaves its file name and row content out of logs and traces.<br />
-    ///     (VI) Lô có một dòng hợp lệ và một dòng lỗi không để tên file và nội dung dòng vào log và trace.
-    /// </summary>
-    [Fact]
-    public async Task TransactionBatchImport_ShouldNotLogOrTraceRowContent()
-    {
-        await using var host = new LogPrivacyHost();
-
-        var batch = await ImportBatchAsync(host);
-
-        FailedRowLogs<TransactionBatchConsumer>(host, batch.Message.CorrelationId).Count.Should().Be(1,
-            "the failed row must be logged, or the leak check proves nothing");
-        AssertNoLeaks(host, batch.Forbidden);
-    }
-
-    /// <summary>
     ///     (EN) An upload with one valid and two failing rows leaves its file name and row content out of logs and traces.<br />
     ///     (VI) File upload có một dòng hợp lệ và hai dòng lỗi không để tên file và nội dung dòng vào log và trace.
     /// </summary>
@@ -321,28 +305,6 @@ public class LogPrivacyTests
 
         AssertErrorDetail(SingleErrorLog<TransactionController>(host), typeof(InvalidOperationException));
         AssertNoLeaks(host, ("exception message", marker));
-    }
-
-    /// <summary>
-    ///     (EN) A failed batch row is logged with correlation id, batch id, transaction id and error type.<br />
-    ///     (VI) Dòng lỗi của lô được log kèm correlation id, batch id, id giao dịch và loại lỗi.
-    /// </summary>
-    [Fact]
-    public async Task TransactionBatchImport_FailedRow_ShouldBeTraceable()
-    {
-        await using var host = new LogPrivacyHost();
-
-        var batch = await ImportBatchAsync(host);
-
-        var failedRows = FailedRowLogs<TransactionBatchConsumer>(host, batch.Message.CorrelationId);
-        failedRows.Count.Should().Be(1);
-        var row = failedRows[0];
-        new[] { "CorrelationId", "BatchId", "TransactionId", "ErrorType" }
-            .Where(name => row.Property(name) == null)
-            .Should().BeEmpty("a failed row must be traceable from the log alone");
-        row.Property("BatchId").Should().Be(batch.Message.BatchId.ToString());
-        row.Property("TransactionId").Should().Be(batch.Message.Transactions[1].TransactionId.ToString());
-        AssertErrorDetail(row, typeof(ArgumentException));
     }
 
     /// <summary>
@@ -642,32 +604,6 @@ public class LogPrivacyTests
     }
 
     /// <summary>
-    ///     (EN) When publishing the batch result fails, the batch consumer logs error type and stack trace without the
-    ///     exception object or its message.<br />
-    ///     (VI) Khi publish kết quả lô bị lỗi, batch consumer log loại lỗi và stack trace, không kèm đối tượng exception
-    ///     hay message.
-    /// </summary>
-    [Fact]
-    public async Task TransactionBatchImport_PublishFailure_ShouldLogErrorTypeAndStackOnly()
-    {
-        await using var host = new LogPrivacyHost();
-        var message = new TransactionBatchInitiated
-        {
-            BatchId = Guid.CreateVersion7(), CorrelationId = Guid.CreateVersion7(), OccurredAt = DateTime.UtcNow,
-            TransactionCount = 1, FileName = "batch.xlsx",
-            Transactions =
-            [
-                new TransactionData
-                {
-                    TransactionId = Guid.CreateVersion7(), TransactionDate = RowDate, Description = "row", Amount = 1
-                }
-            ]
-        };
-
-        await AssertPublishFailureLogAsync<TransactionBatchConsumer>(host, message, message.CorrelationId);
-    }
-
-    /// <summary>
     ///     (EN) When publishing the upload result fails, the upload consumer logs error type and stack trace without the
     ///     exception object or its message.<br />
     ///     (VI) Khi publish kết quả upload bị lỗi, upload consumer log loại lỗi và stack trace, không kèm đối tượng
@@ -788,7 +724,7 @@ public class LogPrivacyTests
     private sealed class FailingResultPublish(string error) : IPublishObserver
     {
         public Task PrePublish<T>(PublishContext<T> context) where T : class =>
-            context.Message is TransactionBatchCompleted or TransactionProcessedMessage
+            context.Message is TransactionProcessedMessage
                 ? Task.FromException(new InvalidOperationException(error))
                 : Task.CompletedTask;
 
@@ -894,50 +830,6 @@ public class LogPrivacyTests
                                && log.Property("SourceContext") == typeof(TConsumer).FullName
                                && log.Property("CorrelationId") == correlationId.ToString())
             .ToList();
-
-    private static async Task<(TransactionBatchInitiated Message, (string, string)[] Forbidden)> ImportBatchAsync(
-        LogPrivacyHost host)
-    {
-        var fileName = Marker();
-        var validDescription = Marker();
-        var failedDescription = Marker();
-        var category = Marker();
-        var message = new TransactionBatchInitiated
-        {
-            BatchId = Guid.CreateVersion7(), CorrelationId = Guid.CreateVersion7(), OccurredAt = DateTime.UtcNow,
-            TransactionCount = 2, FileName = fileName,
-            Transactions =
-            [
-                new TransactionData
-                {
-                    TransactionId = Guid.CreateVersion7(), TransactionDate = RowDate, Description = validDescription,
-                    Amount = decimal.Parse(Spent, System.Globalization.CultureInfo.InvariantCulture), Category = category
-                },
-                // No date: the row fails while carrying a description and an amount.
-                new TransactionData
-                {
-                    TransactionId = Guid.CreateVersion7(), Description = failedDescription,
-                    Amount = decimal.Parse(Revenue, System.Globalization.CultureInfo.InvariantCulture),
-                    Category = category
-                }
-            ]
-        };
-
-        var harness = await StartHarnessAsync(host);
-        await harness.Bus.Publish(message);
-        (await harness.Consumed.Any<TransactionBatchInitiated>(x => x.Context.Message.BatchId == message.BatchId))
-            .Should().BeTrue("the batch consumer must finish");
-        (await harness.Published.Any<TransactionBatchCompleted>(x =>
-                x.Context.Message.BatchId == message.BatchId && x.Context.Message is { ProcessedCount: 1, FailedCount: 1 }))
-            .Should().BeTrue("one row succeeds and one fails");
-
-        return (message,
-        [
-            ("file name", fileName), ("valid row description", validDescription),
-            ("failed row description", failedDescription), ("category", category), ("valid row amount", Spent),
-            ("failed row amount", Revenue), ("row date", "1987-03-19"), ("row date", "03/19/1987")
-        ]);
-    }
 
     private static async Task<(UploadTransactionDataMessage Message, (string, string)[] Forbidden)> ImportUploadAsync(
         LogPrivacyHost host)
