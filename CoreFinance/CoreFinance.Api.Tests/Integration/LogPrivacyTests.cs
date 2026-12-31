@@ -34,6 +34,9 @@ public class LogPrivacyTests
     private const string Limit = "8246310.77";
     private const string Spent = "7351209.19";
     private const string Revenue = "6462108.41";
+    private const string CreditLimit = "4027153.82";
+    private const string ManualLimit = "2915038.64";
+    private const string BankLimit = "5138264.93";
 
     // Both renderings of the marker date: ISO and the invariant culture used for captured log values.
     private static readonly DateTime RowDate = new(1987, 3, 19, 0, 0, 0, DateTimeKind.Utc);
@@ -56,7 +59,7 @@ public class LogPrivacyTests
 
         AssertRequestLogged(host, traceId, HttpStatusCode.OK);
         AssertNoLeaks(host, ("account name", name), ("card number", cardNumber),
-            ("initial balance", Balance), ("available limit", Limit));
+            ("initial balance", Balance), ("available limit", Limit), ("credit limit", CreditLimit));
     }
 
     /// <summary>
@@ -76,7 +79,7 @@ public class LogPrivacyTests
 
         AssertRequestLogged(host, traceId, HttpStatusCode.OK);
         AssertNoLeaks(host, ("account name", name), ("card number", cardNumber), ("initial balance", Balance),
-            ("available limit", Limit));
+            ("available limit", Limit), ("credit limit", CreditLimit));
     }
 
     /// <summary>
@@ -96,7 +99,8 @@ public class LogPrivacyTests
 
         AssertRequestLogged(host, traceId, HttpStatusCode.OK);
         AssertNoLeaks(host, ("description", description), ("note", note), ("spent amount", Spent),
-            ("revenue amount", Revenue), ("balance", Balance));
+            ("revenue amount", Revenue), ("balance", Balance), ("manual limit", ManualLimit),
+            ("bank limit", BankLimit));
     }
 
     /// <summary>
@@ -127,7 +131,8 @@ public class LogPrivacyTests
 
         AssertRequestLogged(host, traceId, HttpStatusCode.OK);
         AssertNoLeaks(host, ("description", description), ("note", note), ("spent amount", Spent),
-            ("revenue amount", Revenue), ("balance", Balance));
+            ("revenue amount", Revenue), ("balance", Balance), ("manual limit", ManualLimit),
+            ("bank limit", BankLimit));
     }
 
     /// <summary>
@@ -147,7 +152,7 @@ public class LogPrivacyTests
 
         AssertRequestLogged(host, traceId, HttpStatusCode.BadRequest);
         AssertNoLeaks(host, ("account name", name), ("card number", cardNumber),
-            ("initial balance", Balance), ("available limit", Limit));
+            ("initial balance", Balance), ("available limit", Limit), ("credit limit", CreditLimit));
     }
 
     /// <summary>
@@ -167,7 +172,7 @@ public class LogPrivacyTests
 
         AssertRequestLogged(host, traceId, HttpStatusCode.NotFound);
         AssertNoLeaks(host, ("account name", name), ("card number", cardNumber), ("initial balance", Balance),
-            ("available limit", Limit));
+            ("available limit", Limit), ("credit limit", CreditLimit));
     }
 
     /// <summary>
@@ -190,7 +195,7 @@ public class LogPrivacyTests
 
         AssertRequestLogged(host, traceId, HttpStatusCode.InternalServerError);
         AssertNoLeaks(host, ("account name", name), ("card number", cardNumber), ("initial balance", Balance),
-            ("available limit", Limit), ("exception message", marker));
+            ("available limit", Limit), ("credit limit", CreditLimit), ("exception message", marker));
     }
 
     /// <summary>
@@ -941,7 +946,8 @@ public class LogPrivacyTests
         var form = new Dictionary<string, string>
         {
             ["Name"] = name, ["Type"] = nameof(AccountType.Bank), ["Currency"] = "USD",
-            ["CardNumber"] = cardNumber, ["AvailableLimit"] = Limit, ["InitialBalance"] = Balance,
+            ["CardNumber"] = cardNumber, ["AvailableLimit"] = Limit, ["CreditLimit"] = CreditLimit,
+            ["InitialBalance"] = Balance,
             ["InitDate"] = BackendFinanceClient.PastInitDate
         };
         if (id is not null) form["Id"] = id.Value.ToString();
@@ -955,7 +961,8 @@ public class LogPrivacyTests
         {
             ["AccountId"] = accountId.ToString(), ["TransactionDate"] = "2026-10-02T00:00:00Z",
             ["RevenueAmount"] = Revenue, ["SpentAmount"] = Spent, ["Balance"] = Balance,
-            ["Description"] = description, ["Note"] = note
+            ["Description"] = description, ["Note"] = note, ["AvailableLimitManual"] = ManualLimit,
+            ["AvailableLimitBank"] = BankLimit
         };
         if (id is not null) form["Id"] = id.Value.ToString();
         return form;

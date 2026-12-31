@@ -64,6 +64,12 @@ public class AccountViewModel : BaseViewModel<Guid>
     public decimal? AvailableLimit { get; set; }
 
     /// <summary>
+    ///     The total credit limit at InitDate; null until entered. (EN)<br />
+    ///     Hạn mức tín dụng tổng tại InitDate; null khi chưa nhập. (VI)
+    /// </summary>
+    public decimal? CreditLimit { get; set; }
+
+    /// <summary>
     ///     Unique code identifier for account mapping (EN)<br/>
     ///     Mã định danh duy nhất cho ánh xạ tài khoản (VI)
     /// </summary>

@@ -1,3 +1,4 @@
+using AutoMapper;
 using CoreFinance.Application.DTOs.Transaction;
 using CoreFinance.Application.Exceptions;
 using CoreFinance.Application.Services;
@@ -761,5 +762,234 @@ public partial class TransactionServiceTests
         // Assert
         harness.RowReads.Should().Be(1);
         harness.Rows.Verify(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // ------------------------------------------------------------------ credit limit
+
+    // A stored row with every limit input filled, on an account of one type; a target type moves the request to a second
+    // account of that type. The recalculation marks the service creates are captured.
+    private sealed class LimitUpdate
+    {
+        public LimitUpdate(IMapper mapper, AccountType storedType, AccountType? targetType = null)
+        {
+            var storedAccount = new Account { Id = Guid.CreateVersion7(), Type = storedType };
+            var targetAccount = targetType is { } type
+                ? new Account { Id = Guid.CreateVersion7(), Type = type }
+                : storedAccount;
+            TargetAccountId = targetAccount.Id;
+            Account[] owned = [storedAccount, targetAccount];
+            Stored = new Transaction
+            {
+                Id = Guid.CreateVersion7(), AccountId = storedAccount.Id, UserId = StoredOwnerId,
+                TransactionDate = KeptDay, No = 1, SpentAmount = 10, IncreaseCreditLimit = 500, AvailableLimit = 700,
+                AvailableLimitManual = 11, AvailableLimitBank = 22
+            };
+
+            var rows = new Mock<IBaseRepository<Transaction, Guid>>();
+            rows.Setup(r => r.GetByIdAsync(Stored.Id)).ReturnsAsync(Stored);
+            rows.Setup(r => r.UpdateAsync(It.IsAny<Transaction>(), It.IsAny<CancellationToken>())).ReturnsAsync(1);
+            var unitOfWork = new Mock<IUnitOfWork>();
+            unitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(rows.Object);
+            unitOfWork.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(Mock.Of<IDbContextTransaction>());
+            Service = CreateService(mapper, unitOfWork.Object, Mock.Of<ILogger<TransactionService>>());
+
+            // Set after CreateService, so that these replace its stand-ins.
+            var accounts = new Mock<IBaseRepository<Account, Guid>>();
+            accounts.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<Account, object>>[]>()))
+                .Returns(() => owned.Distinct().ToList().BuildMock());
+            accounts.Setup(r => r.GetByIdNoTrackingAsync(It.IsAny<Guid>(),
+                    It.IsAny<Expression<Func<Account, object>>[]>()))
+                .ReturnsAsync((Guid id, Expression<Func<Account, object>>[] _) => owned.FirstOrDefault(a => a.Id == id));
+            unitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(accounts.Object);
+            var marks = EmptyMarkRepository();
+            marks.Setup(r => r.CreateAsync(It.IsAny<AccountBalanceState>(), It.IsAny<CancellationToken>()))
+                .Callback<AccountBalanceState, CancellationToken>((mark, _) => Marks.Add(mark))
+                .ReturnsAsync(1);
+            unitOfWork.Setup(u => u.Repository<AccountBalanceState, Guid>()).Returns(marks.Object);
+        }
+
+        public TransactionService Service { get; }
+        public Transaction Stored { get; }
+        public Guid TargetAccountId { get; }
+        public List<AccountBalanceState> Marks { get; } = [];
+
+        // The request that changes nothing but the account of a move: it leaves all three limits out.
+        public TransactionUpdateRequest Request() => new()
+        {
+            Id = Stored.Id, AccountId = TargetAccountId, TransactionDate = KeptDay, No = 1, SpentAmount = 10,
+            IncreaseCreditLimit = 500
+        };
+
+        public Task<TransactionViewModel?> UpdateAsync(TransactionUpdateRequest request) =>
+            Service.UpdateAsync(Stored.Id, request);
+    }
+
+    public static TheoryData<decimal?> SentAvailableLimits => new() { 999m, null, 10000000000000000m };
+
+    /// <summary>
+    ///     Verifies that UpdateAsync keeps the stored AvailableLimit of a row that stays on a credit card, whatever the
+    ///     request sends, a value too large to store included. (EN)<br />
+    ///     Xác minh rằng UpdateAsync giữ AvailableLimit đang lưu của dòng ở lại thẻ tín dụng, request gửi gì cũng vậy, kể
+    ///     cả số quá lớn để lưu. (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SentAvailableLimits))]
+    public async Task UpdateAsync_ShouldKeepTheStoredAvailableLimit_WhenTheRowStaysOnACard(decimal? sent)
+    {
+        // Arrange
+        var update = new LimitUpdate(_mapper, AccountType.CreditCard);
+        var request = update.Request();
+        request.AvailableLimit = sent;
+
+        // Act
+        var result = await update.UpdateAsync(request);
+
+        // Assert
+        update.Stored.AvailableLimit.Should().Be(700);
+        result!.AvailableLimit.Should().Be(700);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync leaves AvailableLimit empty when a row moves and the old or the new account is a
+    ///     credit card. (EN)<br />
+    ///     Xác minh rằng UpdateAsync để trống AvailableLimit khi dòng chuyển account mà account cũ hoặc mới là thẻ tín
+    ///     dụng. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(AccountType.CreditCard, AccountType.Wallet)]
+    [InlineData(AccountType.Wallet, AccountType.CreditCard)]
+    [InlineData(AccountType.CreditCard, AccountType.CreditCard)]
+    public async Task UpdateAsync_ShouldEmptyAvailableLimit_WhenTheRowMovesFromOrToACard(AccountType storedType,
+        AccountType targetType)
+    {
+        // Arrange
+        var update = new LimitUpdate(_mapper, storedType, targetType);
+        var request = update.Request();
+        request.AvailableLimit = 999;
+
+        // Act
+        var result = await update.UpdateAsync(request);
+
+        // Assert
+        update.Stored.AccountId.Should().Be(update.TargetAccountId);
+        update.Stored.AvailableLimit.Should().BeNull();
+        result!.AvailableLimit.Should().BeNull();
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync stores the sent AvailableLimit, an empty one included, when no credit card is
+    ///     involved. (EN)<br />
+    ///     Xác minh rằng UpdateAsync lưu AvailableLimit được gửi, kể cả để trống, khi không có thẻ tín dụng. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(AccountType.Wallet, null, 999)]
+    [InlineData(AccountType.Wallet, null, null)]
+    [InlineData(AccountType.Bank, AccountType.Wallet, 999)]
+    [InlineData(AccountType.DebitCard, null, 999)]
+    public async Task UpdateAsync_ShouldStoreTheSentAvailableLimit_WhenNoCardIsInvolved(AccountType storedType,
+        AccountType? targetType, int? sent)
+    {
+        // Arrange
+        var update = new LimitUpdate(_mapper, storedType, targetType);
+        var request = update.Request();
+        request.AvailableLimit = sent;
+
+        // Act
+        await update.UpdateAsync(request);
+
+        // Assert
+        update.Stored.AvailableLimit.Should().Be(sent);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync keeps the stored AvailableLimitManual and AvailableLimitBank of a request without
+    ///     them. (EN)<br />
+    ///     Xác minh rằng UpdateAsync giữ AvailableLimitManual và AvailableLimitBank đang lưu khi request không gửi. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(AccountType.CreditCard)]
+    [InlineData(AccountType.Wallet)]
+    public async Task UpdateAsync_ShouldKeepManualAndBankLimits_WhenTheyAreNotSent(AccountType type)
+    {
+        // Arrange
+        var update = new LimitUpdate(_mapper, type);
+
+        // Act
+        var result = await update.UpdateAsync(update.Request());
+
+        // Assert
+        update.Stored.AvailableLimitManual.Should().Be(11);
+        update.Stored.AvailableLimitBank.Should().Be(22);
+        result!.AvailableLimitManual.Should().Be(11);
+        result.AvailableLimitBank.Should().Be(22);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync stores the sent AvailableLimitManual and AvailableLimitBank, zero included. (EN)<br />
+    ///     Xác minh rằng UpdateAsync lưu AvailableLimitManual và AvailableLimitBank được gửi, kể cả 0. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(0, -5)]
+    [InlineData(33, 44)]
+    public async Task UpdateAsync_ShouldStoreManualAndBankLimits_WhenTheyAreSent(int manual, int bank)
+    {
+        // Arrange
+        var update = new LimitUpdate(_mapper, AccountType.CreditCard);
+        var request = update.Request();
+        request.AvailableLimitManual = manual;
+        request.AvailableLimitBank = bank;
+
+        // Act
+        await update.UpdateAsync(request);
+
+        // Assert
+        update.Stored.AvailableLimitManual.Should().Be(manual);
+        update.Stored.AvailableLimitBank.Should().Be(bank);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync marks the account from the row when only IncreaseCreditLimit changes, also when it
+    ///     is left out and so cleared. (EN)<br />
+    ///     Xác minh rằng UpdateAsync đánh dấu account từ dòng đó khi chỉ IncreaseCreditLimit đổi, kể cả khi không gửi nên
+    ///     bị xóa. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(AccountType.CreditCard, 600)]
+    [InlineData(AccountType.CreditCard, 0)]
+    [InlineData(AccountType.CreditCard, null)]
+    [InlineData(AccountType.Wallet, 600)]
+    public async Task UpdateAsync_ShouldMarkFromTheRow_WhenOnlyIncreaseCreditLimitChanges(AccountType type, int? sent)
+    {
+        // Arrange
+        var update = new LimitUpdate(_mapper, type);
+        var request = update.Request();
+        request.IncreaseCreditLimit = sent;
+
+        // Act
+        await update.UpdateAsync(request);
+
+        // Assert
+        var mark = update.Marks.Should().ContainSingle().Subject;
+        mark.AccountId.Should().Be(update.TargetAccountId);
+        mark.RecalculateFrom.Should().Be(KeptDay);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync marks nothing when IncreaseCreditLimit and every amount stay as stored. (EN)<br />
+    ///     Xác minh rằng UpdateAsync không đánh dấu khi IncreaseCreditLimit và mọi số tiền giữ nguyên. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldNotMark_WhenIncreaseCreditLimitIsUnchanged()
+    {
+        // Arrange
+        var update = new LimitUpdate(_mapper, AccountType.CreditCard);
+        var request = update.Request();
+        request.Description = "Edited";
+
+        // Act
+        await update.UpdateAsync(request);
+
+        // Assert
+        update.Marks.Should().BeEmpty();
     }
 }

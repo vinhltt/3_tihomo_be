@@ -18,6 +18,11 @@ public class CreateAccountRequestValidator : AbstractValidator<AccountCreateRequ
         RuleFor(x => x.Name).NotEmpty().MaximumLength(100);
         RuleFor(x => x.Type).IsInEnum();
         RuleFor(x => x.Currency).NotEmpty().MaximumLength(10);
+        RuleFor(x => x.CreditLimit).InclusiveBetween(0m, CreateTransactionRequestValidator.MaxStoredBalance);
+        // Their sum is the AvailableLimit of a card. An out-of-range CreditLimit has its own error and is not summed.
+        RuleFor(x => x.InitialBalance)
+            .LessThanOrEqualTo(x => CreateTransactionRequestValidator.MaxStoredBalance - x.CreditLimit)
+            .When(x => x.CreditLimit is >= 0 and <= CreateTransactionRequestValidator.MaxStoredBalance);
         this.RuleForAccountCode(x => x.Code);
     }
 }

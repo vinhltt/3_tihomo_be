@@ -5,8 +5,10 @@ using CoreFinance.Application.Interfaces;
 using CoreFinance.Application.Services.Base;
 using CoreFinance.Application.Utilities;
 using Shared.EntityFramework.DTOs;
+using CoreFinance.Domain.BaseRepositories;
 using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
+using CoreFinance.Domain.Enums;
 using CoreFinance.Domain.UnitOfWorks;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
@@ -28,7 +30,8 @@ public class AccountService(
     IValidator<AccountCreateRequest> createValidator,
     IValidator<AccountUpdateRequest> updateValidator,
     TransactionWriteGuard writeGuard,
-    BusinessCalendar businessCalendar)
+    BusinessCalendar businessCalendar,
+    IAccountBalanceRepository accountBalances)
     : BaseService<Account, AccountCreateRequest, AccountUpdateRequest, AccountViewModel, Guid>(mapper, unitOfWork,
             logger, createValidator, updateValidator),
         IAccountService
@@ -39,8 +42,10 @@ public class AccountService(
 
     /// <inheritdoc />
     /// <remarks>
-    ///     (EN) An omitted or 0001-01-01 InitDate becomes today (UTC+7).<br />
-    ///     (VI) InitDate bỏ trống hoặc 0001-01-01 được đặt là hôm nay (UTC+7).
+    ///     (EN) An omitted or 0001-01-01 InitDate becomes today (UTC+7). A credit card takes CreditLimit plus
+    ///     InitialBalance as AvailableLimit, empty without CreditLimit; the sent AvailableLimit is ignored.<br />
+    ///     (VI) InitDate bỏ trống hoặc 0001-01-01 được đặt là hôm nay (UTC+7). Thẻ tín dụng lấy CreditLimit cộng
+    ///     InitialBalance làm AvailableLimit, để trống khi không có CreditLimit; AvailableLimit được gửi bị bỏ qua.
     /// </remarks>
     /// <exception cref="ValidationException">
     ///     (EN) The request is invalid, or InitDate is after today.<br />
@@ -73,22 +78,34 @@ public class AccountService(
 
     /// <inheritdoc />
     /// <remarks>
-    ///     (EN) Replaces the account under the lock of the transaction writes: an optional field left null is cleared.
-    ///     InitDate may equal the stored day or be earlier; without a stored day, any day up to today (UTC+7).<br />
-    ///     (VI) Thay toàn bộ account dưới cùng khóa với đường ghi giao dịch: field tùy chọn để null thì bị xóa. InitDate
-    ///     được bằng hoặc sớm hơn ngày đang lưu; chưa lưu ngày thì nhận mọi ngày không muộn hơn hôm nay (UTC+7).
+    ///     (EN) Replaces the account under the lock of the transaction writes: an optional field left null is cleared,
+    ///     except CreditLimit, which keeps the stored value. InitDate may equal the stored day or be earlier; without a
+    ///     stored day, any day up to today (UTC+7). The sent AvailableLimit is ignored for a credit card: one that stays
+    ///     a card keeps the stored value, and a change into or out of a card leaves it empty, on the transactions too when
+    ///     the account stops being a card. A new InitialBalance, InitDate or CreditLimit, or a change into or out of a
+    ///     card, marks the account for recalculation from its first transaction.<br />
+    ///     (VI) Thay toàn bộ account dưới cùng khóa với đường ghi giao dịch: field tùy chọn để null thì bị xóa, trừ
+    ///     CreditLimit được giữ số đang lưu. InitDate được bằng hoặc sớm hơn ngày đang lưu; chưa lưu ngày thì nhận mọi
+    ///     ngày không muộn hơn hôm nay (UTC+7). AvailableLimit được gửi bị bỏ qua với thẻ tín dụng: vẫn là thẻ thì giữ số
+    ///     đang lưu, đổi sang hoặc khỏi thẻ thì để trống, khi thôi là thẻ thì để trống cả trên giao dịch. Đổi
+    ///     InitialBalance, InitDate hoặc CreditLimit, hoặc đổi sang hay khỏi thẻ, đánh dấu account tính lại từ giao dịch
+    ///     đầu.
     /// </remarks>
     /// <exception cref="ValidationException">
-    ///     (EN) The request is invalid, or InitDate moves later.<br />
-    ///     (VI) Request không hợp lệ, hoặc InitDate bị dời muộn hơn.
+    ///     (EN) The request is invalid, InitDate moves later, or the CreditLimit to be stored plus InitialBalance exceeds
+    ///     the storage limit.<br />
+    ///     (VI) Request không hợp lệ, InitDate bị dời muộn hơn, hoặc CreditLimit sẽ lưu cộng InitialBalance vượt giới hạn
+    ///     lưu.
     /// </exception>
     /// <exception cref="EntityNotFoundException">
     ///     (EN) The account is missing or outside owner scope.<br />
     ///     (VI) Account không tồn tại hoặc ngoài phạm vi owner.
     /// </exception>
     /// <exception cref="BalanceLockException">
-    ///     (EN) InitialBalance or InitDate changes on an account with locked transactions.<br />
-    ///     (VI) Đổi InitialBalance hoặc InitDate của account còn giao dịch khóa.
+    ///     (EN) On an account with locked transactions, InitialBalance, InitDate or a stored CreditLimit changes, or the
+    ///     type goes into or out of a credit card.<br />
+    ///     (VI) Account còn giao dịch khóa mà đổi InitialBalance, InitDate hoặc CreditLimit đang có, hoặc đổi loại sang
+    ///     hay khỏi thẻ tín dụng.
     /// </exception>
     /// <exception cref="ResourceLockTimeoutException">
     ///     (EN) The account is busy.<br />(VI) Account đang bận.
@@ -108,15 +125,34 @@ public class AccountService(
             EnsureInitDateNotAfter(request, account => account.InitDate, entity.InitDate ?? Today);
 
             var (initialBalance, initDate) = (entity.InitialBalance, entity.InitDate);
+            var (type, creditLimit, availableLimit) = (entity.Type, entity.CreditLimit, entity.AvailableLimit);
             Mapper.Map(request, entity);
-            // Both feed every balance of the account, the locked ones included.
-            var openingChanged = entity.InitialBalance != initialBalance || entity.InitDate != initDate;
-            if (openingChanged)
+            // An omitted CreditLimit kept the stored one, so the sum rule runs again on the values to be stored.
+            if (request.CreditLimit == null)
+            {
+                request.CreditLimit = entity.CreditLimit;
+                ValidateUpdate(request);
+            }
+
+            var wasCard = type == AccountType.CreditCard;
+            var isCard = entity.Type == AccountType.CreditCard;
+            // The system owns AvailableLimit of a card, and a number does not survive a change into or out of a card.
+            if (wasCard || isCard)
+                entity.AvailableLimit = wasCard && isCard ? availableLimit : null;
+            // These feed every balance or limit of the account, the locked ones included.
+            var openingChanged = entity.InitialBalance != initialBalance || entity.InitDate != initDate ||
+                                 wasCard != isCard;
+            var creditLimitChanged = entity.CreditLimit != creditLimit;
+            // The first CreditLimit changes no number a locked row already has, so it passes a lock.
+            if (openingChanged || (creditLimitChanged && creditLimit != null))
                 await writeGuard.EnsureNothingLockedAsync(entity);
             if (await _unitOfWork.Repository<Account, Guid>().UpdateAsync(entity) == 0)
                 throw new UpdateFailedException(CoreFinanceMessages.EntityUpdateFailed);
-            // A new opening changes every balance, so the account is recalculated from its first transaction.
-            if (openingChanged)
+            // The recalculation leaves accounts of other types alone, so the computed numbers are removed here.
+            if (wasCard && !isCard)
+                await accountBalances.ClearAvailableLimitsAsync(id);
+            // The account is recalculated from its first transaction.
+            if (openingChanged || creditLimitChanged)
                 await writeGuard.MarkForRecalculationAsync(id, null);
 
             var result = Mapper.Map<AccountViewModel>(entity);

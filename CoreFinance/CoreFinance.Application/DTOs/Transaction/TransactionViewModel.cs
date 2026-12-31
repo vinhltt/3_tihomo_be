@@ -70,6 +70,18 @@ public class TransactionViewModel : BaseViewModel<Guid>
     public decimal? AvailableLimit { get; set; }
 
     /// <summary>
+    ///     The provisional available limit calculated by the user or the client (optional). (EN)<br />
+    ///     Hạn mức khả dụng tạm do người dùng hoặc client tự tính (tùy chọn). (VI)
+    /// </summary>
+    public decimal? AvailableLimitManual { get; set; }
+
+    /// <summary>
+    ///     The available limit the bank reports after the transaction (optional). (EN)<br />
+    ///     Hạn mức khả dụng ngân hàng báo sau giao dịch (tùy chọn). (VI)
+    /// </summary>
+    public decimal? AvailableLimitBank { get; set; }
+
+    /// <summary>
     ///     The available credit limit before the transaction for comparison (optional). (EN)<br />
     ///     Hạn mức tín dụng khả dụng trước giao dịch để so sánh (tùy chọn). (VI)
     /// </summary>

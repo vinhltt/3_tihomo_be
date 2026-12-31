@@ -31,6 +31,8 @@ public class CreateTransactionRequestValidator : AbstractValidator<TransactionCr
         RuleFor(x => x.BalanceManual).InclusiveBetween(-MaxStoredBalance, MaxStoredBalance);
         RuleFor(x => x.BalanceBank).InclusiveBetween(-MaxStoredBalance, MaxStoredBalance);
         RuleFor(x => x.AvailableLimit).InclusiveBetween(-MaxStoredBalance, MaxStoredBalance);
+        RuleFor(x => x.AvailableLimitManual).InclusiveBetween(-MaxStoredBalance, MaxStoredBalance);
+        RuleFor(x => x.AvailableLimitBank).InclusiveBetween(-MaxStoredBalance, MaxStoredBalance);
         RuleFor(x => x.AvailableLimitCompare).InclusiveBetween(-MaxStoredBalance, MaxStoredBalance);
         RuleFor(x => x.IncreaseCreditLimit).InclusiveBetween(-MaxStoredBalance, MaxStoredBalance);
         RuleFor(x => x.UsedPercent).InclusiveBetween(-MaxStoredPercent, MaxStoredPercent);

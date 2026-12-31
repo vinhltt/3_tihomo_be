@@ -30,6 +30,12 @@ public class AccountBalanceRepository(CoreFinanceDbContext context, ICurrentUser
         WHERE a.id = @account AND a.user_id = @owner;
         """;
 
+    private const string ClearAvailableLimitsSql = """
+        UPDATE transactions t SET available_limit = NULL FROM accounts a
+        WHERE a.id = t.account_id AND a.id = @account AND a.user_id = @owner AND t.user_id = @owner
+          AND t.available_limit IS NOT NULL;
+        """;
+
     // Flips only the flags that differ from "up to @through" in the order of the database guard; without it none is.
     private const string SetLockedRowsSql = """
         SELECT set_config('corefinance.balance_lock', 'on', true);
@@ -57,6 +63,12 @@ public class AccountBalanceRepository(CoreFinanceDbContext context, ICurrentUser
         ];
         return context.Database.ExecuteSqlRawAsync(RecalculateSql, parameters, cancellationToken);
     }
+
+    /// <inheritdoc />
+    public Task ClearAvailableLimitsAsync(Guid accountId, CancellationToken cancellationToken = default) =>
+        context.Database.ExecuteSqlRawAsync(ClearAvailableLimitsSql,
+            [new NpgsqlParameter("account", accountId), new NpgsqlParameter("owner", currentUser.UserId)],
+            cancellationToken);
 
     /// <inheritdoc />
     // The query filter of the model, composed around the SQL, drops a soft-deleted row.

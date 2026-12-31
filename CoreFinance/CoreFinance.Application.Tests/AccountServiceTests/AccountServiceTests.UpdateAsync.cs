@@ -1,4 +1,6 @@
+using AutoMapper;
 using Bogus;
+using CoreFinance.Application.Utilities;
 using CoreFinance.Application.DTOs.Account;
 using CoreFinance.Application.Services;
 using CoreFinance.Application.Validators;
@@ -701,5 +703,404 @@ public partial class AccountServiceTests
         // Assert
         harness.Transactions.Invocations.Should().BeEmpty();
         harness.Accounts.Verify(r => r.UpdateAsync(It.IsAny<Account>(), It.IsAny<CancellationToken>()), Times.Once);
+    }
+
+    // ------------------------------------------------------------------ credit limit
+
+    // The largest value of decimal(18,2).
+    private const decimal StorageLimit = 9999999999999999.99m;
+
+    // A stored account with 100 as InitialBalance and 700 as AvailableLimit, plus every collaborator of its update.
+    // The recalculation marks the service creates are captured, and the calls that matter for their order.
+    private sealed class LimitHarness
+    {
+        public LimitHarness(IMapper mapper, AccountType type, decimal? creditLimit, bool locked = false)
+        {
+            var id = Guid.CreateVersion7();
+            var markerId = Guid.CreateVersion7();
+            Account Row() => new()
+            {
+                Id = id, Name = "Stored", Type = type, Currency = "VND", InitialBalance = 100m,
+                InitDate = new DateOnly(2026, 1, 1), CreditLimit = creditLimit, AvailableLimit = 700m,
+                LastLockedTransactionId = locked ? markerId : null
+            };
+            Stored = Row();
+
+            Accounts.Setup(r => r.GetByIdAsync(id)).ReturnsAsync(Stored);
+            Accounts.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<Account, object>>[]>()))
+                .Returns(() => new List<Account> { Row() }.BuildMock());
+            Accounts.Setup(r => r.UpdateAsync(It.IsAny<Account>(), It.IsAny<CancellationToken>())).ReturnsAsync(1);
+
+            var transactions = new Mock<IBaseRepository<Transaction, Guid>>();
+            transactions.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<Transaction, object>>[]>()))
+                .Returns(() => new List<Transaction>
+                {
+                    new()
+                    {
+                        Id = markerId, AccountId = id, TransactionDate = new DateTime(2026, 3, 9, 20, 0, 0), No = 2,
+                        IsBalanceLocked = true
+                    }
+                }.BuildMock());
+
+            var marks = new Mock<IBaseRepository<AccountBalanceState, Guid>>();
+            marks.Setup(r => r.GetQueryableTable(It.IsAny<Expression<Func<AccountBalanceState, object>>[]>()))
+                .Returns(() => new List<AccountBalanceState>().BuildMock());
+            marks.Setup(r => r.CreateAsync(It.IsAny<AccountBalanceState>(), It.IsAny<CancellationToken>()))
+                .Callback<AccountBalanceState, CancellationToken>((mark, _) => Marks.Add(mark))
+                .ReturnsAsync(1);
+
+            Balances.Setup(r => r.ClearAvailableLimitsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()))
+                .Callback(() => Calls.Add("clear"))
+                .Returns(Task.CompletedTask);
+            Database.Setup(t => t.CommitAsync(It.IsAny<CancellationToken>()))
+                .Callback(() => Calls.Add("commit"))
+                .Returns(Task.CompletedTask);
+
+            var unitOfWork = new Mock<IUnitOfWork>();
+            unitOfWork.Setup(u => u.Repository<Account, Guid>()).Returns(Accounts.Object);
+            unitOfWork.Setup(u => u.Repository<Transaction, Guid>()).Returns(transactions.Object);
+            unitOfWork.Setup(u => u.Repository<AccountBalanceState, Guid>()).Returns(marks.Object);
+            unitOfWork.Setup(u => u.BeginTransactionAsync()).ReturnsAsync(Database.Object);
+            unitOfWork.Setup(u => u.AcquireOwnerResourceLockAsync("account", id, It.IsAny<TimeSpan>(),
+                    It.IsAny<CancellationToken>()))
+                .Callback(() => Calls.Add("lock"))
+                .Returns(Task.CompletedTask);
+
+            var timeProvider = new FixedTimeProvider(ClockInstant);
+            Service = new AccountService(mapper, unitOfWork.Object, Mock.Of<ILogger<AccountService>>(),
+                new CreateAccountRequestValidator(), new UpdateAccountRequestValidator(),
+                new TransactionWriteGuard(unitOfWork.Object, timeProvider), new BusinessCalendar(timeProvider),
+                Balances.Object);
+        }
+
+        public AccountService Service { get; }
+        public Account Stored { get; }
+        public Mock<IBaseRepository<Account, Guid>> Accounts { get; } = new();
+        public Mock<IAccountBalanceRepository> Balances { get; } = new();
+        public Mock<IDbContextTransaction> Database { get; } = new();
+        public List<AccountBalanceState> Marks { get; } = [];
+        public List<string> Calls { get; } = [];
+
+        // The request that changes nothing: it leaves CreditLimit and AvailableLimit out.
+        public AccountUpdateRequest Request() => new()
+        {
+            Id = Stored.Id, Name = "Stored", Type = Stored.Type.ToString(), Currency = "VND", InitialBalance = 100m,
+            InitDate = new DateOnly(2026, 1, 1)
+        };
+
+        public Task<AccountViewModel?> UpdateAsync(AccountUpdateRequest request) =>
+            Service.UpdateAsync(request.Id, request);
+
+        public void ShouldBeMarkedFromTheStart()
+        {
+            var mark = Marks.Should().ContainSingle().Subject;
+            mark.AccountId.Should().Be(Stored.Id);
+            mark.RecalculateFrom.Should().BeNull();
+            mark.Status.Should().Be(BalanceRecalculationStatus.Pending);
+        }
+
+        public void ShouldHaveWrittenNothing()
+        {
+            Accounts.Verify(r => r.UpdateAsync(It.IsAny<Account>(), It.IsAny<CancellationToken>()), Times.Never);
+            Balances.Verify(r => r.ClearAvailableLimitsAsync(It.IsAny<Guid>(), It.IsAny<CancellationToken>()),
+                Times.Never);
+            Marks.Should().BeEmpty();
+            Database.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+            Database.Verify(t => t.RollbackAsync(It.IsAny<CancellationToken>()), Times.Once);
+        }
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync keeps the stored CreditLimit of a request without it, and marks nothing. (EN)<br />
+    ///     Xác minh rằng UpdateAsync giữ CreditLimit đang lưu khi request không gửi, và không đánh dấu gì. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(AccountType.CreditCard)]
+    [InlineData(AccountType.Wallet)]
+    public async Task UpdateAsync_ShouldKeepTheStoredCreditLimit_WhenItIsNotSent(AccountType type)
+    {
+        // Arrange
+        var harness = new LimitHarness(_mapper, type, 1000m);
+
+        // Act
+        var result = await harness.UpdateAsync(harness.Request());
+
+        // Assert
+        harness.Stored.CreditLimit.Should().Be(1000m);
+        result!.CreditLimit.Should().Be(1000m);
+        harness.Marks.Should().BeEmpty();
+    }
+
+    public static TheoryData<AccountType, decimal?, decimal> ChangedCreditLimits => new()
+    {
+        { AccountType.CreditCard, 1000m, 2000m },
+        { AccountType.CreditCard, 1000m, 0m },
+        { AccountType.CreditCard, null, 500m },
+        { AccountType.CreditCard, null, 0m },
+        { AccountType.Wallet, 1000m, 2000m }
+    };
+
+    /// <summary>
+    ///     Verifies that UpdateAsync stores a changed CreditLimit, zero included, and marks the account from its first
+    ///     transaction. (EN)<br />
+    ///     Xác minh rằng UpdateAsync lưu CreditLimit đã đổi, kể cả 0, và đánh dấu account từ giao dịch đầu. (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(ChangedCreditLimits))]
+    public async Task UpdateAsync_ShouldStoreAndMark_WhenCreditLimitChanges(AccountType type, decimal? stored,
+        decimal sent)
+    {
+        // Arrange
+        var harness = new LimitHarness(_mapper, type, stored);
+        var request = harness.Request();
+        request.CreditLimit = sent;
+
+        // Act
+        await harness.UpdateAsync(request);
+
+        // Assert
+        harness.Stored.CreditLimit.Should().Be(sent);
+        harness.ShouldBeMarkedFromTheStart();
+        harness.Calls.Should().NotContain("clear");
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync marks nothing when the stored CreditLimit is sent back. (EN)<br />
+    ///     Xác minh rằng UpdateAsync không đánh dấu khi gửi lại đúng CreditLimit đang lưu. (VI)
+    /// </summary>
+    [Fact]
+    public async Task UpdateAsync_ShouldNotMark_WhenTheStoredCreditLimitIsSentBack()
+    {
+        // Arrange
+        var harness = new LimitHarness(_mapper, AccountType.CreditCard, 1000m);
+        var request = harness.Request();
+        request.CreditLimit = 1000.00m;
+
+        // Act
+        await harness.UpdateAsync(request);
+
+        // Assert
+        harness.Marks.Should().BeEmpty();
+    }
+
+    // Stored type, sent type, sent AvailableLimit, expected AvailableLimit of an account that stores 700.
+    public static TheoryData<AccountType, AccountType, decimal?, decimal?> AvailableLimitsByType => new()
+    {
+        { AccountType.CreditCard, AccountType.CreditCard, 999m, 700m },
+        { AccountType.CreditCard, AccountType.CreditCard, null, 700m },
+        { AccountType.Wallet, AccountType.CreditCard, 999m, null },
+        { AccountType.Bank, AccountType.CreditCard, 700m, null },
+        { AccountType.CreditCard, AccountType.Wallet, 999m, null },
+        { AccountType.CreditCard, AccountType.DebitCard, 700m, null },
+        { AccountType.Wallet, AccountType.Wallet, 999m, 999m },
+        { AccountType.Wallet, AccountType.Wallet, null, null },
+        { AccountType.Wallet, AccountType.Bank, 999m, 999m },
+        { AccountType.Bank, AccountType.DebitCard, 999m, 999m }
+    };
+
+    /// <summary>
+    ///     Verifies the AvailableLimit after UpdateAsync: a card that stays a card keeps the stored one, a change into or
+    ///     out of a credit card leaves it empty, and another account takes the sent one. (EN)<br />
+    ///     Xác minh AvailableLimit sau UpdateAsync: thẻ vẫn là thẻ thì giữ số đang lưu, đổi sang hoặc khỏi thẻ tín dụng
+    ///     thì để trống, account khác nhận số được gửi. (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(AvailableLimitsByType))]
+    public async Task UpdateAsync_ShouldSetAvailableLimit_ByTheOldAndNewType(AccountType storedType,
+        AccountType sentType, decimal? sent, decimal? expected)
+    {
+        // Arrange
+        var harness = new LimitHarness(_mapper, storedType, 1000m);
+        var request = harness.Request();
+        request.Type = sentType.ToString();
+        request.AvailableLimit = sent;
+
+        // Act
+        var result = await harness.UpdateAsync(request);
+
+        // Assert
+        harness.Stored.AvailableLimit.Should().Be(expected);
+        result!.AvailableLimit.Should().Be(expected);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync marks a change into or out of a credit card from the first transaction, and clears
+    ///     the limits of the transactions only when the account stops being a card, under the lock and before the commit.
+    ///     (EN)<br />
+    ///     Xác minh rằng UpdateAsync đánh dấu từ đầu khi đổi sang hoặc khỏi thẻ tín dụng, và chỉ để trống hạn mức của
+    ///     giao dịch khi account thôi là thẻ, dưới khóa và trước khi commit. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(AccountType.Wallet, AccountType.CreditCard, true, false)]
+    [InlineData(AccountType.CreditCard, AccountType.Wallet, true, true)]
+    [InlineData(AccountType.CreditCard, AccountType.DebitCard, true, true)]
+    [InlineData(AccountType.CreditCard, AccountType.CreditCard, false, false)]
+    [InlineData(AccountType.Wallet, AccountType.Bank, false, false)]
+    [InlineData(AccountType.Bank, AccountType.DebitCard, false, false)]
+    public async Task UpdateAsync_ShouldMarkAndClear_OnlyWhenTheTypeGoesIntoOrOutOfCard(AccountType storedType,
+        AccountType sentType, bool marked, bool cleared)
+    {
+        // Arrange
+        var harness = new LimitHarness(_mapper, storedType, 1000m);
+        var request = harness.Request();
+        request.Type = sentType.ToString();
+
+        // Act
+        await harness.UpdateAsync(request);
+
+        // Assert
+        if (marked) harness.ShouldBeMarkedFromTheStart();
+        else harness.Marks.Should().BeEmpty();
+        harness.Calls.Should().Equal(cleared ? ["lock", "clear", "commit"] : new[] { "lock", "commit" });
+        harness.Balances.Verify(r => r.ClearAvailableLimitsAsync(harness.Stored.Id, It.IsAny<CancellationToken>()),
+            cleared ? Times.Once() : Times.Never());
+    }
+
+    // Stored type, stored CreditLimit, sent type, sent CreditLimit, sent InitialBalance of a locked account.
+    public static TheoryData<AccountType, decimal?, AccountType, decimal?, int> RefusedOnALockedAccount => new()
+    {
+        { AccountType.CreditCard, 1000m, AccountType.CreditCard, 2000m, 100 },
+        { AccountType.CreditCard, 1000m, AccountType.CreditCard, 0m, 100 },
+        { AccountType.Wallet, 1000m, AccountType.Wallet, 2000m, 100 },
+        { AccountType.CreditCard, 1000m, AccountType.Wallet, null, 100 },
+        { AccountType.CreditCard, null, AccountType.DebitCard, null, 100 },
+        { AccountType.Wallet, null, AccountType.CreditCard, null, 100 },
+        // The first entry of CreditLimit does not let another refused change through.
+        { AccountType.Wallet, null, AccountType.CreditCard, 500m, 100 },
+        { AccountType.CreditCard, null, AccountType.CreditCard, 500m, 101 }
+    };
+
+    /// <summary>
+    ///     Verifies that UpdateAsync refuses to change a CreditLimit that has a value, or the type into or out of a
+    ///     credit card, on an account with locked transactions, and writes nothing. (EN)<br />
+    ///     Xác minh rằng UpdateAsync từ chối đổi CreditLimit đang có giá trị, hoặc đổi loại sang hay khỏi thẻ tín dụng,
+    ///     trên account còn giao dịch khóa, và không ghi gì. (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(RefusedOnALockedAccount))]
+    public async Task UpdateAsync_ShouldThrowAccountLockedWithoutWriting_WhenALimitInputOfALockedAccountChanges(
+        AccountType storedType, decimal? storedLimit, AccountType sentType, decimal? sentLimit, int initialBalance)
+    {
+        // Arrange
+        var harness = new LimitHarness(_mapper, storedType, storedLimit, locked: true);
+        var request = harness.Request();
+        request.Type = sentType.ToString();
+        request.CreditLimit = sentLimit;
+        request.InitialBalance = initialBalance;
+
+        // Act
+        Func<Task> act = () => harness.UpdateAsync(request);
+
+        // Assert
+        (await act.Should().ThrowAsync<BalanceLockException>()).Which.Code.Should()
+            .Be(CoreFinanceErrorCodes.AccountHasLockedTransactions);
+        harness.ShouldHaveWrittenNothing();
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync saves the changes of a locked account that are not inputs of its limit. (EN)<br />
+    ///     Xác minh rằng UpdateAsync lưu được các thay đổi của account đang khóa không phải đầu vào của hạn mức. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(AccountType.CreditCard, AccountType.CreditCard, null)]
+    [InlineData(AccountType.CreditCard, AccountType.CreditCard, 1000)]
+    [InlineData(AccountType.Wallet, AccountType.Bank, null)]
+    public async Task UpdateAsync_ShouldSave_WhenNoLimitInputOfALockedAccountChanges(AccountType storedType,
+        AccountType sentType, int? sentLimit)
+    {
+        // Arrange
+        var harness = new LimitHarness(_mapper, storedType, 1000m, locked: true);
+        var request = harness.Request();
+        request.Name = "Renamed";
+        request.Type = sentType.ToString();
+        request.CreditLimit = sentLimit;
+
+        // Act
+        var result = await harness.UpdateAsync(request);
+
+        // Assert
+        result!.Name.Should().Be("Renamed");
+        harness.Stored.CreditLimit.Should().Be(1000m);
+        harness.Marks.Should().BeEmpty();
+        harness.Calls.Should().Equal("lock", "commit");
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync accepts the first entry of CreditLimit, zero included, on an account with locked
+    ///     transactions, and marks it from the first transaction. (EN)<br />
+    ///     Xác minh rằng UpdateAsync nhận lần nhập CreditLimit đầu tiên, kể cả 0, trên account còn giao dịch khóa, và
+    ///     đánh dấu từ giao dịch đầu. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(AccountType.CreditCard, 500)]
+    [InlineData(AccountType.CreditCard, 0)]
+    [InlineData(AccountType.Wallet, 500)]
+    public async Task UpdateAsync_ShouldAcceptTheFirstCreditLimit_WhenTheAccountIsLocked(AccountType type, int sent)
+    {
+        // Arrange
+        var harness = new LimitHarness(_mapper, type, null, locked: true);
+        var request = harness.Request();
+        request.CreditLimit = sent;
+
+        // Act
+        await harness.UpdateAsync(request);
+
+        // Assert
+        harness.Stored.CreditLimit.Should().Be(sent);
+        harness.ShouldBeMarkedFromTheStart();
+        harness.Calls.Should().Equal("lock", "commit");
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync counts the stored CreditLimit of a request without one: a sum with InitialBalance
+    ///     above decimal(18,2) is invalid and nothing is written. (EN)<br />
+    ///     Xác minh rằng UpdateAsync tính cả CreditLimit đang lưu khi request không gửi: tổng với InitialBalance vượt
+    ///     decimal(18,2) là dữ liệu sai và không ghi gì. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(AccountType.CreditCard)]
+    [InlineData(AccountType.Wallet)]
+    public async Task UpdateAsync_ShouldThrowValidationWithoutWriting_WhenTheStoredCreditLimitOverflowsTheSum(
+        AccountType type)
+    {
+        // Arrange
+        var harness = new LimitHarness(_mapper, type, StorageLimit - 100m);
+        var request = harness.Request();
+        request.InitialBalance = 100.01m;
+
+        // Act
+        Func<Task> act = () => harness.UpdateAsync(request);
+
+        // Assert
+        await act.Should().ThrowAsync<FluentValidation.ValidationException>();
+        harness.Accounts.Verify(r => r.UpdateAsync(It.IsAny<Account>(), It.IsAny<CancellationToken>()), Times.Never);
+        harness.Marks.Should().BeEmpty();
+        harness.Database.Verify(t => t.CommitAsync(It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    /// <summary>
+    ///     Verifies that UpdateAsync checks the sum on the values it stores: the stored CreditLimit at exactly the limit
+    ///     is accepted, and a smaller sent one replaces a stored one that would overflow. (EN)<br />
+    ///     Xác minh rằng UpdateAsync kiểm tổng trên giá trị sẽ lưu: CreditLimit đang lưu cộng vừa đúng giới hạn thì được,
+    ///     và số nhỏ hơn được gửi thay cho số đang lưu vốn sẽ làm tràn. (VI)
+    /// </summary>
+    [Theory]
+    [InlineData(null)]
+    [InlineData(50)]
+    public async Task UpdateAsync_ShouldCheckTheSumOnTheValuesToBeStored(int? sentLimit)
+    {
+        // Arrange
+        var stored = sentLimit == null ? StorageLimit - 101m : StorageLimit;
+        var harness = new LimitHarness(_mapper, AccountType.CreditCard, stored);
+        var request = harness.Request();
+        request.CreditLimit = sentLimit;
+        request.InitialBalance = 101m;
+
+        // Act
+        await harness.UpdateAsync(request);
+
+        // Assert
+        harness.Stored.InitialBalance.Should().Be(101m);
+        harness.Stored.CreditLimit.Should().Be(sentLimit ?? stored);
     }
 }

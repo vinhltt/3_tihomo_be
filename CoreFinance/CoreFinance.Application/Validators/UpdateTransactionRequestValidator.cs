@@ -25,5 +25,9 @@ public class UpdateTransactionRequestValidator : AbstractValidator<TransactionUp
             CreateTransactionRequestValidator.MaxStoredBalance);
         RuleFor(x => x.BalanceBank).InclusiveBetween(-CreateTransactionRequestValidator.MaxStoredBalance,
             CreateTransactionRequestValidator.MaxStoredBalance);
+        RuleFor(x => x.AvailableLimitManual).InclusiveBetween(-CreateTransactionRequestValidator.MaxStoredBalance,
+            CreateTransactionRequestValidator.MaxStoredBalance);
+        RuleFor(x => x.AvailableLimitBank).InclusiveBetween(-CreateTransactionRequestValidator.MaxStoredBalance,
+            CreateTransactionRequestValidator.MaxStoredBalance);
     }
 }

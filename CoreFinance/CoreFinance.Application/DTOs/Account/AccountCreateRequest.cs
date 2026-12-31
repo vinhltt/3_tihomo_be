@@ -60,6 +60,14 @@ public class AccountCreateRequest : BaseCreateRequest, IUserRequest
     public decimal? AvailableLimit { get; set; }
 
     /// <summary>
+    ///     The total credit limit at InitDate (optional), from 0; with InitialBalance it must fit the storage limit. A credit
+    ///     card takes CreditLimit plus InitialBalance as AvailableLimit and ignores the sent one. (EN)<br />
+    ///     Hạn mức tín dụng tổng tại InitDate (tùy chọn), từ 0; cộng InitialBalance phải trong giới hạn lưu. Thẻ tín dụng lấy
+    ///     CreditLimit cộng InitialBalance làm AvailableLimit và bỏ qua số được gửi. (VI)
+    /// </summary>
+    public decimal? CreditLimit { get; set; }
+
+    /// <summary>
     ///     Unique code identifier for account mapping (EN)<br/>
     ///     Mã định danh duy nhất cho ánh xạ tài khoản (VI)
     /// </summary>

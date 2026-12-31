@@ -50,6 +50,7 @@ public partial class AccountServiceTests
         var timeProvider = new FixedTimeProvider(ClockInstant);
         return new AccountService(mapper, unitOfWork, logger, new CreateAccountRequestValidator(),
             new UpdateAccountRequestValidator(), new TransactionWriteGuard(unitOfWork, timeProvider),
-            new BusinessCalendar(timeProvider));
+            new BusinessCalendar(timeProvider),
+            Mock.Of<IAccountBalanceRepository>());
     }
 }

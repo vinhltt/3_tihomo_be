@@ -29,6 +29,11 @@ public class UpdateAccountRequestValidator : AbstractValidator<AccountUpdateRequ
         // nullable date.
         RuleFor(x => x.InitialBalance).NotNull();
         RuleFor(x => x.InitDate).Cascade(CascadeMode.Stop).NotNull().NotEqual(default(DateOnly));
+        RuleFor(x => x.CreditLimit).InclusiveBetween(0m, CreateTransactionRequestValidator.MaxStoredBalance);
+        // Their sum is the AvailableLimit of a card. An out-of-range CreditLimit has its own error and is not summed.
+        RuleFor(x => x.InitialBalance)
+            .LessThanOrEqualTo(x => CreateTransactionRequestValidator.MaxStoredBalance - x.CreditLimit)
+            .When(x => x.CreditLimit is >= 0 and <= CreateTransactionRequestValidator.MaxStoredBalance);
         this.RuleForAccountCode(x => x.Code);
     }
 
