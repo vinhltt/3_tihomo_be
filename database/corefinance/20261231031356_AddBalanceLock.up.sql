@@ -117,7 +117,7 @@ CREATE TRIGGER balance_lock_delete BEFORE DELETE ON accounts
     EXECUTE FUNCTION guard_account_balance_lock();
 
 INSERT INTO "__EFMigrationsHistory" (migration_id, product_version)
-VALUES ('20261229121520_AddBalanceLock', '10.0.12');
+VALUES ('20261231031356_AddBalanceLock', '10.0.12');
 
 COMMIT;
 

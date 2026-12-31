@@ -16,7 +16,15 @@ namespace CoreFinance.Domain.UnitOfWorks;
 ///     (EN) The database error, when the database refused the write.<br />
 ///     (VI) Lỗi cơ sở dữ liệu, khi cơ sở dữ liệu từ chối thao tác ghi.
 /// </param>
-public sealed class BalanceLockException(string code, string message, Exception? innerException = null)
+/// <param name="rowIndexes">
+///     (EN) The rows of a batch that are in the locked region, from 0; null for a single write.<br />
+///     (VI) Các dòng của lô nằm trong đoạn khóa, đánh số từ 0; null khi ghi một giao dịch.
+/// </param>
+public sealed class BalanceLockException(
+    string code,
+    string message,
+    Exception? innerException = null,
+    IReadOnlyList<int>? rowIndexes = null)
     : Exception(message, innerException)
 {
     /// <summary>
@@ -24,4 +32,10 @@ public sealed class BalanceLockException(string code, string message, Exception?
     ///     (VI) Mã ổn định của nguyên nhân để máy xử lý.
     /// </summary>
     public string Code { get; } = code;
+
+    /// <summary>
+    ///     (EN) The indexes of the offending rows of a batch, or null for a single write.<br />
+    ///     (VI) Chỉ số các dòng vi phạm của lô, hoặc null khi ghi một giao dịch.
+    /// </summary>
+    public IReadOnlyList<int>? RowIndexes { get; } = rowIndexes;
 }

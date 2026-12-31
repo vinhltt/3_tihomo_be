@@ -65,10 +65,12 @@ public class TransactionController(
     /// <returns>
     ///     (EN) 200 with the ids; 400 with errors keyed by JSON name such as items[3].revenueAmount, or Idempotency-Key for
     ///     an empty, blank or too long key; 409 {code,message} when the account is busy or the key was used for another
-    ///     account or other content (idempotency_key_reused), or with rowIndexes when rows are before InitDate.<br />
+    ///     account or other content (idempotency_key_reused), or with rowIndexes when rows are before InitDate
+    ///     (transaction_before_init_date) or, if none is, in the locked region (transaction_balance_locked).<br />
     ///     (VI) 200 kèm id; 400 kèm lỗi theo tên JSON như items[3].revenueAmount, hoặc Idempotency-Key khi key rỗng, chỉ có
     ///     khoảng trắng hay quá dài; 409 {code,message} khi account đang bận hoặc key đã dùng cho account khác hay nội dung
-    ///     khác (idempotency_key_reused), hoặc kèm rowIndexes khi có dòng trước InitDate.
+    ///     khác (idempotency_key_reused), hoặc kèm rowIndexes khi có dòng trước InitDate (transaction_before_init_date)
+    ///     hay, nếu không có dòng nào như vậy, trong đoạn khóa (transaction_balance_locked).
     /// </returns>
     [HttpPost("bulk")]
     public async Task<ActionResult> CreateBulkAsync([FromBody] TransactionBulkCreateBody body)

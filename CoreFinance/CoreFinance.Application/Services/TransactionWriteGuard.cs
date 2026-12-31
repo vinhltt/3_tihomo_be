@@ -110,11 +110,35 @@ public class TransactionWriteGuard(IUnitOfWork unitOfWork, TimeProvider timeProv
         if (markerId == null) return;
 
         var marker = await ReadMarkerAsync(markerId.Value, cancellationToken);
-        // Guid.CompareTo orders like the uuid of PostgreSQL.
-        if ((transactionDate, no == null, no ?? 0, transactionId)
-            .CompareTo((marker.TransactionDate, marker.No == null, marker.No ?? 0, marker.Id)) <= 0)
+        if (IsNotAfter(marker, transactionDate, no, transactionId))
             throw Refusal(CoreFinanceErrorCodes.TransactionBalanceLocked,
                 CoreFinanceMessages.TransactionBalanceLockedFormat, marker);
+    }
+
+    /// <summary>
+    ///     (EN) The check of EnsureAfterLockAsync for the new rows of one account: the marker is read once and every row
+    ///     that is not after it is reported together. Call it while holding the account lock, with the account read under
+    ///     that lock and rows that already have their No and Id, before anything is written.<br />
+    ///     (VI) Phép kiểm của EnsureAfterLockAsync cho các dòng mới của một account: mốc chỉ đọc một lần và mọi dòng không
+    ///     đứng sau mốc được báo cùng lúc. Gọi khi đang giữ khóa account, với account đọc dưới khóa đó và các dòng đã có No
+    ///     và Id, trước khi ghi bất cứ gì.
+    /// </summary>
+    /// <exception cref="BalanceLockException">
+    ///     (EN) Rows are in the locked region; it carries all their indexes, from 0.<br />
+    ///     (VI) Có dòng nằm trong đoạn khóa; kèm chỉ số, từ 0, của tất cả các dòng đó.
+    /// </exception>
+    public async Task EnsureRowsAfterLockAsync(Account account, IReadOnlyList<Transaction> rows,
+        CancellationToken cancellationToken = default)
+    {
+        if (account.LastLockedTransactionId is not { } markerId) return;
+        var marker = await ReadMarkerAsync(markerId, cancellationToken);
+        var rowIndexes = rows.Select((row, index) => (row, index))
+            .Where(item => IsNotAfter(marker, item.row.TransactionDate, item.row.No, item.row.Id))
+            .Select(item => item.index)
+            .ToList();
+        if (rowIndexes.Count > 0)
+            throw Refusal(CoreFinanceErrorCodes.TransactionBalanceLocked,
+                CoreFinanceMessages.TransactionBalanceLockedFormat, marker, rowIndexes);
     }
 
     /// <summary>
@@ -204,8 +228,15 @@ public class TransactionWriteGuard(IUnitOfWork unitOfWork, TimeProvider timeProv
         unitOfWork.Repository<Transaction, Guid>().GetNoTrackingEntities()
             .SingleAsync(row => row.Id == markerId, cancellationToken);
 
+    // The order of the triggers. Guid.CompareTo orders like the uuid of PostgreSQL.
+    private static bool IsNotAfter(Transaction marker, DateTime transactionDate, double? no, Guid transactionId) =>
+        (transactionDate, no == null, no ?? 0, transactionId)
+        .CompareTo((marker.TransactionDate, marker.No == null, marker.No ?? 0, marker.Id)) <= 0;
+
     // The message of the triggers, which names the UTC+7 business day of the marker.
-    private static BalanceLockException Refusal(string code, string format, Transaction marker) => new(code,
+    private static BalanceLockException Refusal(string code, string format, Transaction marker,
+        IReadOnlyList<int>? rowIndexes = null) => new(code,
         string.Format(format,
-            BusinessCalendar.DateOf(marker.TransactionDate).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)));
+            BusinessCalendar.DateOf(marker.TransactionDate).ToString("yyyy-MM-dd", CultureInfo.InvariantCulture)),
+        rowIndexes: rowIndexes);
 }

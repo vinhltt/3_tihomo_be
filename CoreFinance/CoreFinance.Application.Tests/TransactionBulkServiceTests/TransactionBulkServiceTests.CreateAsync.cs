@@ -6,6 +6,7 @@ using CoreFinance.Application.Services;
 using CoreFinance.Application.Tests.Helpers;
 using CoreFinance.Application.Validators;
 using CoreFinance.Domain.BaseRepositories;
+using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
 using CoreFinance.Domain.Enums;
 using CoreFinance.Domain.UnitOfWorks;
@@ -194,6 +195,158 @@ public partial class TransactionBulkServiceTests
         harness.Steps.Should().BeEmpty();
     }
 
+    // ------------------------------------------------------------------ balance lock
+
+    // Stored as UTC, so the marker is on the business day 2026-03-10.
+    private static readonly DateTime MarkerDate = new(2026, 3, 9, 20, 0, 0);
+
+    /// <summary>
+    ///     (EN) Every row before the marker is listed by index in row order, with the code and the message naming the UTC+7
+    ///     day of the marker; rows at the instant of the marker or later that day are after it, and nothing is written.<br />
+    ///     (VI) Mọi dòng đứng trước mốc được liệt kê theo chỉ số theo thứ tự dòng, kèm mã và thông báo nêu ngày UTC+7 của
+    ///     mốc; dòng cùng thời điểm với mốc hoặc muộn hơn trong ngày đó đứng sau mốc, và không ghi gì.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_ShouldListEveryRowInTheLockedRegion_WhenSomeRowsAreBeforeTheMarker()
+    {
+        // Arrange
+        var harness = new Harness();
+        harness.LockThrough(MarkerDate, 3);
+        var request = harness.KeyedBatch(
+            Row(new DateTime(2026, 3, 20, 9, 0, 0)), Row(MarkerDate.AddSeconds(-1)), Row(MarkerDate),
+            Row(new DateTime(2026, 3, 5, 9, 0, 0)), Row(MarkerDate.AddHours(1)));
+
+        // Act
+        var act = () => harness.Service(_mapper).CreateAsync(request);
+
+        // Assert
+        var failure = (await act.Should().ThrowAsync<BalanceLockException>()).Which;
+        failure.Code.Should().Be(CoreFinanceErrorCodes.TransactionBalanceLocked);
+        failure.Message.Should().Be(string.Format(CoreFinanceMessages.TransactionBalanceLockedFormat, "2026-03-10"));
+        failure.RowIndexes.Should().Equal(1, 3);
+        harness.Records.Should().BeEmpty();
+        harness.VerifyNothingWritten();
+    }
+
+    /// <summary>
+    ///     (EN) A marker without No is last among the rows of its instant, so a new row at that instant is in the locked
+    ///     region and a later one is not.<br />
+    ///     (VI) Mốc không có No đứng cuối trong các dòng cùng thời điểm, nên dòng mới đúng thời điểm đó nằm trong đoạn khóa
+    ///     còn dòng muộn hơn thì không.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_ShouldRefuseARowAtTheInstantOfTheMarker_WhenTheMarkerHasNoNo()
+    {
+        // Arrange
+        var harness = new Harness();
+        harness.LockThrough(MarkerDate, null);
+        var request = harness.Batch(Row(MarkerDate.AddSeconds(1)), Row(MarkerDate));
+
+        // Act
+        var act = () => harness.Service(_mapper).CreateAsync(request);
+
+        // Assert
+        (await act.Should().ThrowAsync<BalanceLockException>()).Which.RowIndexes.Should().Equal(1);
+        harness.VerifyNothingWritten();
+    }
+
+    /// <summary>
+    ///     (EN) One day of rows after the marker is written with one query for its No and one for the marker, for one row
+    ///     and for many, and every row has its own id before the write.<br />
+    ///     (VI) Các dòng một ngày đứng sau mốc được ghi với một truy vấn cho No và một truy vấn cho mốc, dù một dòng hay
+    ///     nhiều dòng, và dòng nào cũng có id riêng trước khi ghi.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(20)]
+    public async Task CreateAsync_ShouldReadTheMarkerOnceAndSetIdsBeforeTheWrite_WhenRowsAreAfterTheMarker(int count)
+    {
+        // Arrange
+        var harness = new Harness();
+        harness.LockThrough(MarkerDate, 3);
+        var request = harness.Batch(Enumerable.Range(0, count).Select(_ => Row(MarkerDate)).ToArray());
+
+        // Act
+        var response = await harness.Service(_mapper).CreateAsync(request);
+
+        // Assert
+        harness.Transactions.Verify(
+            r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<Transaction, object>>[]>()), Times.Exactly(2));
+        harness.Steps.Count(step => step == "account").Should().BeLessThanOrEqualTo(2);
+        harness.IdsAtWrite.Should().HaveCount(count).And.OnlyHaveUniqueItems().And.NotContain(Guid.Empty);
+        response.Ids.Should().Equal(harness.IdsAtWrite);
+    }
+
+    /// <summary>
+    ///     (EN) A row error is reported instead of the lock of another row.<br />
+    ///     (VI) Lỗi dữ liệu của một dòng được báo thay vì khóa của dòng khác.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_ShouldReportRowErrorsBeforeTheLock_WhenBatchHasBoth()
+    {
+        // Arrange
+        var harness = new Harness();
+        harness.LockThrough(MarkerDate, 3);
+        var negative = Row(new DateTime(2026, 3, 20, 9, 0, 0));
+        negative.SpentAmount = -1;
+        var request = harness.Batch(Row(new DateTime(2026, 3, 5, 9, 0, 0)), negative);
+
+        // Act
+        var act = () => harness.Service(_mapper).CreateAsync(request);
+
+        // Assert
+        (await act.Should().ThrowAsync<ValidationException>()).Which.Errors.Should().ContainSingle()
+            .Which.PropertyName.Should().Be("Items[1].SpentAmount");
+        harness.VerifyNothingWritten();
+    }
+
+    /// <summary>
+    ///     (EN) A batch with a row before InitDate and rows in the locked region answers the InitDate error with its own
+    ///     indexes only.<br />
+    ///     (VI) Lô vừa có dòng trước InitDate vừa có dòng trong đoạn khóa chỉ trả lỗi InitDate với chỉ số của riêng nó.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_ShouldReportOnlyInitDate_WhenBatchAlsoHitsTheLockedRegion()
+    {
+        // Arrange
+        var harness = new Harness(initDate: new DateOnly(2026, 3, 1));
+        harness.LockThrough(MarkerDate, 3);
+        var request = harness.Batch(Row(new DateTime(2026, 3, 5, 9, 0, 0)), Row(new DateTime(2026, 2, 1)),
+            Row(new DateTime(2026, 3, 4, 9, 0, 0)));
+
+        // Act
+        var act = () => harness.Service(_mapper).CreateAsync(request);
+
+        // Assert
+        (await act.Should().ThrowAsync<TransactionBeforeInitDateException>()).Which.RowIndexes.Should().Equal(1);
+        harness.VerifyNothingWritten();
+    }
+
+    /// <summary>
+    ///     (EN) A resend of a stored key after its rows were locked returns the stored ids without reading the marker or
+    ///     writing.<br />
+    ///     (VI) Gửi lại key đã lưu sau khi các dòng của nó bị khóa thì trả id đã lưu, không đọc mốc và không ghi gì.
+    /// </summary>
+    [Fact]
+    public async Task CreateAsync_ShouldReturnStoredIds_WhenTheRowsWereLockedAfterTheFirstSend()
+    {
+        // Arrange
+        var harness = new Harness();
+        var date = new DateTime(2026, 3, 5, 9, 0, 0);
+        var first = await harness.Service(_mapper).CreateAsync(harness.KeyedBatch(Row(date)));
+        harness.LockThrough(MarkerDate, 3);
+        harness.Steps.Clear();
+
+        // Act
+        var again = await harness.Service(_mapper).CreateAsync(harness.KeyedBatch(Row(date)));
+
+        // Assert
+        again.Ids.Should().Equal(first.Ids);
+        harness.Steps.Where(step => step != "commit" && step != "rollback").Should()
+            .Equal("begin", "lock", "account", "key");
+        harness.Created.Should().ContainSingle();
+    }
+
     // ------------------------------------------------------------------ idempotency key
 
     /// <summary>
@@ -370,10 +523,12 @@ public partial class TransactionBulkServiceTests
     [InlineData("invalid row")]
     [InlineData("before InitDate")]
     [InlineData("unowned account")]
+    [InlineData("locked region")]
     public async Task CreateAsync_ShouldRecordNoKey_WhenBatchIsRefused(string reason)
     {
         // Arrange
         var harness = new Harness(initDate: new DateOnly(2026, 3, 1));
+        if (reason == "locked region") harness.LockThrough(new DateTime(2026, 3, 20), 1);
         var row = Row(reason == "before InitDate" ? new DateTime(2026, 2, 1) : new DateTime(2026, 3, 10));
         if (reason == "invalid row") row.SpentAmount = -1;
         var request = harness.KeyedBatch(row);
@@ -520,6 +675,7 @@ public partial class TransactionBulkServiceTests
         private readonly Mock<IUnitOfWork> _unitOfWork = new();
         private readonly Mock<IDbContextTransaction> _transaction = new();
         private readonly List<Transaction> _existing = [];
+        private Guid? _markerId;
 
         public Harness(DateOnly? initDate = null, Guid? accountId = null)
         {
@@ -545,7 +701,10 @@ public partial class TransactionBulkServiceTests
                 .Returns(() =>
                 {
                     Steps.Add("account");
-                    return new List<Account> { new() { Id = AccountId, InitDate = InitDate } }.BuildMock();
+                    return new List<Account>
+                    {
+                        new() { Id = AccountId, InitDate = InitDate, LastLockedTransactionId = _markerId }
+                    }.BuildMock();
                 });
             Transactions.Setup(r => r.GetNoTrackingEntities(It.IsAny<Expression<Func<Transaction, object>>[]>()))
                 .Returns(() =>
@@ -557,6 +716,7 @@ public partial class TransactionBulkServiceTests
                 .Callback<List<Transaction>>(rows =>
                 {
                     Steps.Add("create");
+                    IdsAtWrite.AddRange(rows.Select(row => row.Id));
                     foreach (var row in rows.Where(row => row.Id == Guid.Empty)) row.Id = Guid.CreateVersion7();
                     Created.AddRange(rows);
                 })
@@ -594,6 +754,7 @@ public partial class TransactionBulkServiceTests
         public Mock<IBaseRepository<Transaction, Guid>> Transactions { get; } = new();
         public List<string> Steps { get; } = [];
         public List<Transaction> Created { get; } = [];
+        public List<Guid> IdsAtWrite { get; } = [];
         public List<AccountBalanceState> CreatedMarks { get; } = [];
         public List<IdempotencyRecord> Records { get; } = [];
         public Exception? RecordFailure { get; init; }
@@ -614,6 +775,14 @@ public partial class TransactionBulkServiceTests
 
         public void Existing(DateTime date, double no) =>
             _existing.Add(new Transaction { AccountId = AccountId, TransactionDate = date, No = no });
+
+        // Adds the marker transaction and locks the account through it.
+        public void LockThrough(DateTime date, double? no)
+        {
+            _markerId = Guid.CreateVersion7();
+            _existing.Add(new Transaction
+                { Id = _markerId.Value, AccountId = AccountId, TransactionDate = date, No = no });
+        }
 
         // 0 transactions and 0 marks, and the opened transaction is rolled back.
         public void VerifyNothingWritten()

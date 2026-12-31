@@ -12,7 +12,7 @@ using Npgsql.EntityFrameworkCore.PostgreSQL.Metadata;
 namespace CoreFinance.Infrastructure.Migrations
 {
     [DbContext(typeof(CoreFinanceDbContext))]
-    [Migration("20261229121520_AddBalanceLock")]
+    [Migration("20261231031356_AddBalanceLock")]
     partial class AddBalanceLock
     {
         /// <inheritdoc />
@@ -360,6 +360,75 @@ namespace CoreFinance.Infrastructure.Migrations
                         .HasFilter("debt_id IS NOT NULL");
 
                     b.ToTable("expected_transactions", (string)null);
+                });
+
+            modelBuilder.Entity("CoreFinance.Domain.Entities.IdempotencyRecord", b =>
+                {
+                    b.Property<Guid>("Id")
+                        .ValueGeneratedOnAdd()
+                        .HasColumnType("uuid")
+                        .HasColumnName("id");
+
+                    b.Property<Guid>("AccountId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("account_id");
+
+                    b.Property<string>("CreateBy")
+                        .HasColumnType("text")
+                        .HasColumnName("create_by");
+
+                    b.Property<DateTime?>("CreatedAt")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("created_at");
+
+                    b.Property<string>("IdempotencyKey")
+                        .IsRequired()
+                        .HasMaxLength(200)
+                        .HasColumnType("character varying(200)")
+                        .HasColumnName("idempotency_key");
+
+                    b.Property<string>("IsDeleted")
+                        .HasColumnType("text")
+                        .HasColumnName("is_deleted");
+
+                    b.Property<string>("RequestHash")
+                        .IsRequired()
+                        .HasMaxLength(64)
+                        .HasColumnType("character varying(64)")
+                        .HasColumnName("request_hash");
+
+                    b.Property<int>("Source")
+                        .HasColumnType("integer")
+                        .HasColumnName("source");
+
+                    b.PrimitiveCollection<Guid[]>("TransactionIds")
+                        .IsRequired()
+                        .HasColumnType("uuid[]")
+                        .HasColumnName("transaction_ids");
+
+                    b.Property<string>("UpdateBy")
+                        .HasColumnType("text")
+                        .HasColumnName("update_by");
+
+                    b.Property<DateTime?>("UpdatedAt")
+                        .HasColumnType("timestamp without time zone")
+                        .HasColumnName("updated_at");
+
+                    b.Property<Guid?>("UserId")
+                        .HasColumnType("uuid")
+                        .HasColumnName("user_id");
+
+                    b.HasKey("Id")
+                        .HasName("pk_idempotency_records");
+
+                    b.HasIndex("Id")
+                        .HasDatabaseName("ix_idempotency_records_id");
+
+                    b.HasIndex("UserId", "Source", "IdempotencyKey")
+                        .IsUnique()
+                        .HasDatabaseName("ux_idempotency_records_user_source_key");
+
+                    b.ToTable("idempotency_records", (string)null);
                 });
 
             modelBuilder.Entity("CoreFinance.Domain.Entities.RecurringTransactionTemplate", b =>

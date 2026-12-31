@@ -14,7 +14,7 @@ ALTER TABLE transactions DROP COLUMN is_balance_locked;
 ALTER TABLE accounts DROP COLUMN last_locked_transaction_id;
 
 DELETE FROM "__EFMigrationsHistory"
-WHERE migration_id = '20261229121520_AddBalanceLock';
+WHERE migration_id = '20261231031356_AddBalanceLock';
 
 COMMIT;
 
