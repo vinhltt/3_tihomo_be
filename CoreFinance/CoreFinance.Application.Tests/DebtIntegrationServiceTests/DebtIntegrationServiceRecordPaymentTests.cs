@@ -882,6 +882,33 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
     }
 
     /// <summary>
+    ///     (EN) Deleting a debt with a permanently locked transaction answers the lock code while another writer holds the
+    ///     account: the permanent links are checked before the account lock. Nothing changes.<br />
+    ///     (VI) Xóa khoản có giao dịch bị khóa vĩnh viễn trả mã khóa khi bên ghi khác đang giữ account: liên kết vĩnh viễn
+    ///     được kiểm trước khóa account. Không gì đổi.
+    /// </summary>
+    [Fact]
+    public async Task DeleteAsync_ShouldReturnTheLockedLinkConflict_WhenALinkIsPermanentAndTheAccountIsBusy()
+    {
+        // Arrange
+        var locked = DebtServiceHarness.Linked(DebtServiceHarness.ExistingTransaction(), DebtId, PaymentId,
+            DebtLinkKind.Payment, permanent: true);
+        var harness = new DebtServiceHarness(transactions: [locked]);
+        harness.UnitOfWork.Setup(u => u.AcquireOwnerResourceLockAsync("account", AccountId, It.IsAny<TimeSpan>(),
+                It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new ResourceLockTimeoutException());
+        var before = harness.Snapshot();
+
+        // Act
+        var result = await harness.Integration.DeleteAsync(DebtId);
+
+        // Assert
+        result.Outcome.Should().Be(ExpectedTransactionActionOutcome.Conflict);
+        result.Code.Should().Be(CoreFinanceErrorCodes.DebtLinkedTransactionLocked);
+        harness.ShouldHaveWrittenNothing(before);
+    }
+
+    /// <summary>
     ///     (EN) Closing locks permanently every linked transaction, the disbursement included, only when a payment
     ///     transaction is still linked, and always cancels the pending installments; closing again changes nothing more.<br />
     ///     (VI) Đóng khoản khóa vĩnh viễn mọi giao dịch đang gắn, gồm cả giải ngân, chỉ khi còn giao dịch thanh toán đang
@@ -958,10 +985,10 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
     // ------------------------------------------------------------------ account lock and InitDate
 
     /// <summary>
-    ///     (EN) Creating a debt transaction, linking an existing one and deleting the debt's disbursement take the debt
-    ///     lock first and then the account lock with a five-second limit, both before the save.<br />
-    ///     (VI) Tạo giao dịch nợ, liên kết giao dịch có sẵn và xóa giải ngân của khoản lấy khóa khoản trước, rồi khóa
-    ///     account với giới hạn năm giây, cả hai trước khi lưu.
+    ///     (EN) Creating a debt transaction, linking an existing one, deleting the debt's disbursement and closing the debt
+    ///     take the debt lock first and then the account lock with a five-second limit, both before the save.<br />
+    ///     (VI) Tạo giao dịch nợ, liên kết giao dịch có sẵn, xóa giải ngân của khoản và đóng khoản nợ lấy khóa khoản
+    ///     trước, rồi khóa account với giới hạn năm giây, cả hai trước khi lưu.
     /// </summary>
     [Theory]
     [InlineData("payment")]
@@ -969,7 +996,8 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
     [InlineData("link payment")]
     [InlineData("link disbursement")]
     [InlineData("delete")]
-    public async Task DebtWrite_ShouldLockTheDebtThenTheAccount_WhenItCreatesLinksOrDeletesATransaction(string operation)
+    [InlineData("close")]
+    public async Task DebtWrite_ShouldLockTheDebtThenTheAccount_WhenItCreatesLinksDeletesOrCloses(string operation)
     {
         // Arrange
         var harness = DebtHarnessFor(operation);
@@ -989,13 +1017,11 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
     }
 
     /// <summary>
-    ///     (EN) Releasing a payment and closing a debt never lock an account.<br />
-    ///     (VI) Gỡ thanh toán và đóng khoản nợ không bao giờ khóa account.
+    ///     (EN) Releasing a payment never locks an account.<br />
+    ///     (VI) Gỡ thanh toán không bao giờ khóa account.
     /// </summary>
-    [Theory]
-    [InlineData("release")]
-    [InlineData("close")]
-    public async Task DebtWrite_ShouldNotLockAnAccount_WhenItOnlyUnlinksOrCloses(string operation)
+    [Fact]
+    public async Task ReleasePaymentAsync_ShouldNotLockAnAccount_WhenItOnlyUnlinks()
     {
         // Arrange
         var linked = DebtServiceHarness.Linked(DebtServiceHarness.ExistingTransaction(), DebtId, PaymentId,
@@ -1003,10 +1029,7 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
         var harness = new DebtServiceHarness(transactions: [linked]);
 
         // Act
-        if (operation == "release")
-            await harness.Integration.ReleasePaymentAsync(DebtId, PaymentId);
-        else
-            await harness.Integration.CloseAsync(DebtId);
+        await harness.Integration.ReleasePaymentAsync(DebtId, PaymentId);
 
         // Assert
         harness.Calls.Should().NotContain(call => call.StartsWith("lock:account:", StringComparison.Ordinal));
@@ -1023,6 +1046,7 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
     [InlineData("link payment")]
     [InlineData("link disbursement")]
     [InlineData("delete")]
+    [InlineData("close")]
     public async Task DebtWrite_ShouldReturnConcurrencyConflictAndWriteNothing_WhenTheAccountIsBusy(string operation)
     {
         // Arrange
@@ -1101,6 +1125,11 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
             DebtServiceHarness.Linked(DebtServiceHarness.ExistingTransaction(spent: 0m, revenue: 5000m), DebtId, DebtId,
                 DebtLinkKind.Disbursement, DebtId)
         ]),
+        "close" => new DebtServiceHarness(transactions:
+        [
+            DebtServiceHarness.Linked(DebtServiceHarness.ExistingTransaction(), DebtId, PaymentId, DebtLinkKind.Payment,
+                PaymentId)
+        ]),
         "link payment" => new DebtServiceHarness(transactions: [DebtServiceHarness.ExistingTransaction()]),
         "link disbursement" => new DebtServiceHarness(transactions:
             [DebtServiceHarness.ExistingTransaction(spent: 0m, revenue: 5000m)]),
@@ -1133,6 +1162,9 @@ public sealed class DebtIntegrationServiceRecordPaymentTests
             case "delete":
                 var deleted = await harness.Integration.DeleteAsync(DebtId);
                 return (deleted.Outcome, deleted.Code, deleted.Message);
+            case "close":
+                var closed = await harness.Integration.CloseAsync(DebtId);
+                return (closed.Outcome, closed.Code, closed.Message);
             default:
                 throw new ArgumentOutOfRangeException(nameof(operation));
         }
