@@ -38,5 +38,6 @@ public static class RepositoryExtensions
         services.AddProxiedScoped<IBaseRepository<ExpectedTransaction, Guid>, BaseRepository<ExpectedTransaction, Guid>>();
         services.AddProxiedScoped<IBaseRepository<RecurringTransactionTemplate, Guid>, BaseRepository<RecurringTransactionTemplate, Guid>>();
         services.AddProxiedScoped<IBaseRepository<AccountBalanceState, Guid>, BaseRepository<AccountBalanceState, Guid>>();
+        services.AddProxiedScoped<IBaseRepository<IdempotencyRecord, Guid>, BaseRepository<IdempotencyRecord, Guid>>();
     }
 }

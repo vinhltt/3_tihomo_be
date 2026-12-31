@@ -354,6 +354,51 @@ public static class CoreFinanceMessages
     /// </summary>
     public const string BatchSizeExceeded = "A batch must not exceed 500 items / Một lô không được vượt quá 500 phần tử";
     /// <summary>
+    ///     (EN) A batch of transactions is empty or larger than <see cref="MaxBatchSize" />; nothing is read or written.<br />
+    ///     (VI) Lô giao dịch rỗng hoặc lớn hơn <see cref="MaxBatchSize" />; không đọc hay ghi gì.
+    /// </summary>
+    public const string TransactionBulkSizeInvalid = "A batch must hold 1 to 500 items / Một lô phải có từ 1 đến 500 phần tử";
+    /// <summary>
+    ///     (EN) The optional request header that makes a resend safe; also the key of its validation error.<br />
+    ///     (VI) Header tùy chọn của request để gửi lại an toàn; cũng là key của lỗi kiểm dữ liệu của nó.
+    /// </summary>
+    public const string IdempotencyKeyHeader = "Idempotency-Key";
+    /// <summary>
+    ///     (EN) Longest accepted Idempotency-Key.<br />
+    ///     (VI) Độ dài tối đa được nhận của Idempotency-Key.
+    /// </summary>
+    public const int MaxIdempotencyKeyLength = 200;
+    /// <summary>
+    ///     (EN) The Idempotency-Key header was sent empty, blank or longer than <see cref="MaxIdempotencyKeyLength" />.<br />
+    ///     (VI) Header Idempotency-Key được gửi rỗng, chỉ có khoảng trắng hoặc dài hơn <see cref="MaxIdempotencyKeyLength" />.
+    /// </summary>
+    public const string IdempotencyKeyInvalid = "Idempotency-Key must hold 1 to 200 characters / Idempotency-Key phải dài từ 1 đến 200 ký tự";
+    /// <summary>
+    ///     (EN) The Idempotency-Key already belongs to another account or other content; nothing was written.<br />
+    ///     (VI) Idempotency-Key đã thuộc về account khác hoặc nội dung khác; không ghi gì.
+    /// </summary>
+    public const string IdempotencyKeyReused = "The Idempotency-Key was already used for another request / Idempotency-Key đã được dùng cho một yêu cầu khác";
+    /// <summary>
+    ///     (EN) A text holds a NUL character, which the database cannot store; usually a file read in the wrong encoding.<br />
+    ///     (VI) Chuỗi chứa ký tự NUL mà database không lưu được; thường do đọc file sai bảng mã.
+    /// </summary>
+    public const string TextContainsNul = "The text must not contain a NUL character / Chuỗi không được chứa ký tự NUL";
+    /// <summary>
+    ///     (EN) A row of a batch is null or not an object.<br />
+    ///     (VI) Một dòng của lô là null hoặc không phải đối tượng.
+    /// </summary>
+    public const string TransactionBulkRowInvalid = "The row must be a transaction object / Dòng phải là một đối tượng giao dịch";
+    /// <summary>
+    ///     (EN) A value of a batch row could not be read; the text never repeats it.<br />
+    ///     (VI) Không đọc được một giá trị của dòng trong lô; nội dung không lặp lại giá trị đó.
+    /// </summary>
+    public const string TransactionBulkValueUnreadable = "The value could not be read / Không đọc được giá trị";
+    /// <summary>
+    ///     (EN) A batch row names an account other than the one of the batch.<br />
+    ///     (VI) Dòng của lô nêu account khác account của lô.
+    /// </summary>
+    public const string TransactionBulkRowAccountMismatch = "The row account must be the batch account / Account của dòng phải là account của lô";
+    /// <summary>
     ///     (EN) A locked field or the deletion of a transaction linked to a debt payment was requested; the way out is to
     ///     cancel that payment.<br />
     ///     (VI) Yêu cầu đổi trường bị khóa hoặc xóa giao dịch gắn với một thanh toán khoản nợ; lối ra là hủy thanh toán đó.

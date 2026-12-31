@@ -177,6 +177,11 @@ public static class CoreFinanceErrorCodes
     /// </summary>
     public const string AccountBusy = "account_busy";
     /// <summary>
+    ///     (EN) The Idempotency-Key was already used for another account or other content; nothing was written.<br />
+    ///     (VI) Idempotency-Key đã được dùng cho account khác hoặc nội dung khác; không ghi gì.
+    /// </summary>
+    public const string IdempotencyKeyReused = "idempotency_key_reused";
+    /// <summary>
     ///     (EN) A balance recalculation was requested while recalculation is switched off; nothing was changed.<br />
     ///     (VI) Yêu cầu tính lại số dư khi việc tính lại đang tắt; không đổi gì.
     /// </summary>

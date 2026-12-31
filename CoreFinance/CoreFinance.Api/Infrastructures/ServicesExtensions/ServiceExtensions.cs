@@ -86,6 +86,7 @@ public static class ServiceExtensions
         services.AddScoped<TransactionWriteGuard>();
         services.AddProxiedScoped<IAccountService, AccountService>();
         services.AddProxiedScoped<ITransactionService, TransactionService>();
+        services.AddProxiedScoped<ITransactionBulkService, TransactionBulkService>();
         services.AddProxiedScoped<IRecurringTransactionTemplateService, RecurringTransactionTemplateService>();
         services.AddProxiedScoped<IExpectedTransactionService, ExpectedTransactionService>();
         services.AddProxiedScoped<IDebtIntegrationService, DebtIntegrationService>();

@@ -84,6 +84,12 @@ public class CoreFinanceDbContext : DbContext
     public DbSet<AccountBalanceState> AccountBalanceStates { get; set; }
 
     /// <summary>
+    ///     (EN) Gets or sets the DbSet for IdempotencyRecords.<br />
+    ///     (VI) Lấy hoặc thiết lập DbSet cho các bản ghi chống gửi trùng.
+    /// </summary>
+    public DbSet<IdempotencyRecord> IdempotencyRecords { get; set; }
+
+    /// <summary>
     ///     (EN) Configures the database context.<br />
     ///     (VI) Cấu hình ngữ cảnh cơ sở dữ liệu.
     /// </summary>
@@ -179,5 +185,12 @@ public class CoreFinanceDbContext : DbContext
             .WithOne()
             .HasForeignKey<AccountBalanceState>(s => s.AccountId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        // (EN) One record per owner, source and key, tombstones included.
+        // (VI) Mỗi owner, nguồn và key chỉ có một bản ghi, kể cả bản đã xóa mềm.
+        modelBuilder.Entity<IdempotencyRecord>()
+            .HasIndex(r => new { r.UserId, r.Source, r.IdempotencyKey })
+            .IsUnique()
+            .HasDatabaseName("ux_idempotency_records_user_source_key");
     }
 }

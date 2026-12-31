@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -90,9 +91,8 @@ public class LogPrivacyPostgresTests
     }
 
     /// <summary>
-    ///     (EN) An insert rejected by a column limit fails in PostgreSQL and leaves the submitted values out of logs and
-    ///     spans.<br />
-    ///     (VI) Lệnh insert bị giới hạn độ dài cột từ chối lỗi ở PostgreSQL và không để giá trị đã gửi vào log và span.
+    ///     (EN) An insert that PostgreSQL rejects leaves the submitted values out of logs and spans.<br />
+    ///     (VI) Lệnh insert bị PostgreSQL từ chối không để giá trị đã gửi vào log và span.
     /// </summary>
     [Fact]
     public async Task FailedDatabaseCommand_ShouldNotCopyMarkersIntoLogsOrSpans()
@@ -111,9 +111,19 @@ public class LogPrivacyPostgresTests
             await context.SaveChangesAsync();
         }
 
-        // No validator limits the transaction code, so only the database can reject the row.
+        // The validators cover every column limit, so only a trigger can make the database reject the row.
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<CoreFinanceDbContext>();
+            await context.Database.ExecuteSqlRawAsync("""
+                CREATE FUNCTION reject_transaction() RETURNS trigger LANGUAGE plpgsql AS $$
+                BEGIN RAISE EXCEPTION 'rejected' USING ERRCODE = '22001'; END $$;
+                CREATE TRIGGER reject_transaction BEFORE INSERT ON transactions
+                FOR EACH ROW EXECUTE FUNCTION reject_transaction();
+                """);
+        }
+
         var form = TransactionForm(accountId, markers);
-        form["TransactionCode"] = new string('x', 51);
         var request = () => client.PostAsync("/api/Transaction", new FormUrlEncodedContent(form));
 
         var failure = await request.Should().ThrowAsync<DbUpdateException>();
@@ -210,6 +220,56 @@ public class LogPrivacyPostgresTests
             .BeEmpty("a query string can hold submitted values");
     }
 
+    /// <summary>
+    ///     (EN) A batch that is created and a batch that is rejected with 400 leave their texts, amounts and unreadable
+    ///     values out of logs and spans.<br />
+    ///     (VI) Lô tạo thành công và lô bị từ chối 400 không để nội dung, số tiền và giá trị không đọc được vào log và span.
+    /// </summary>
+    [Fact]
+    public async Task BulkCreateRequests_ShouldNotCopyMarkersIntoLogsOrSpans()
+    {
+        const string bankBalance = "6639251.74";
+        await using var host = await LogPrivacyHost.CreateOnPostgresAsync();
+        using var client = CreateClient(host);
+        var markers = Markers.New();
+        var importSource = Marker();
+        var unreadable = Marker();
+        var accountId = Guid.CreateVersion7();
+        await using (var scope = host.Services.CreateAsyncScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<CoreFinanceDbContext>();
+            context.Accounts.Add(new Account
+            {
+                Id = accountId, UserId = _userId, Name = markers.AccountName, Type = AccountType.Bank, Currency = "USD"
+            });
+            await context.SaveChangesAsync();
+        }
+
+        object Row(string spentAmount, object revenueAmount) => new
+        {
+            transactionDate = "2026-10-02T00:00:00Z",
+            spentAmount = decimal.Parse(spentAmount, CultureInfo.InvariantCulture), revenueAmount,
+            balanceBank = decimal.Parse(bankBalance, CultureInfo.InvariantCulture),
+            description = markers.Description, note = markers.Note, importFrom = importSource
+        };
+
+        HttpRequestMessage Bulk(params object[] items) => new(HttpMethod.Post, "/api/Transaction/bulk")
+        {
+            Content = JsonContent.Create(new { accountId, items })
+        };
+
+        var revenue = decimal.Parse(Revenue, CultureInfo.InvariantCulture);
+        var created = await SendAsync(host, client, Bulk(Row(Spent, revenue)));
+        var rejected = await SendAsync(host, client, Bulk(Row("-" + Spent, unreadable)), HttpStatusCode.BadRequest);
+
+        AssertTraced(host, created, rejected);
+        AssertNoLeaks(host,
+        [
+            .. markers.Forbidden, ("import source", importSource), ("unreadable value", unreadable),
+            ("bank balance", bankBalance)
+        ]);
+    }
+
     private HttpClient CreateClient(LogPrivacyHost host)
     {
         var client = host.CreateClient();
@@ -265,12 +325,13 @@ public class LogPrivacyPostgresTests
         return await TraceIdAsync(host, response);
     }
 
-    private static async Task<string> SendAsync(LogPrivacyHost host, HttpClient client, HttpRequestMessage request)
+    private static async Task<string> SendAsync(LogPrivacyHost host, HttpClient client, HttpRequestMessage request,
+        HttpStatusCode expected = HttpStatusCode.OK)
     {
         using (request)
         {
             using var response = await client.SendAsync(request);
-            response.StatusCode.Should().Be(HttpStatusCode.OK);
+            response.StatusCode.Should().Be(expected);
             return await TraceIdAsync(host, response);
         }
     }

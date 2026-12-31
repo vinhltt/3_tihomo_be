@@ -8,10 +8,11 @@ using Shared.Contracts.Exceptions;
 namespace CoreFinance.Api.Infrastructures.Filters;
 
 /// <summary>
-///     (EN) Maps the errors of the transaction write guard, of a missing row and of a switched off recalculation to
-///     {code,message}. Without it the CRUD actions, which cannot be changed, answer them with 500.<br />
-///     (VI) Ánh xạ lỗi của điểm kiểm ghi giao dịch, lỗi không tìm thấy và lỗi tính lại đang tắt sang {code,message}. Không
-///     có nó thì các action CRUD, vốn không được sửa, trả 500.
+///     (EN) Maps the errors of the transaction write guard, of a missing row, of a switched off recalculation and of a
+///     reused Idempotency-Key to {code,message}. Without it the CRUD actions, which cannot be changed, answer them with
+///     500.<br />
+///     (VI) Ánh xạ lỗi của điểm kiểm ghi giao dịch, lỗi không tìm thấy, lỗi tính lại đang tắt và lỗi Idempotency-Key đã
+///     dùng sang {code,message}. Không có nó thì các action CRUD, vốn không được sửa, trả 500.
 /// </summary>
 public sealed class TransactionWriteExceptionFilter : ExceptionFilterAttribute
 {
@@ -31,12 +32,18 @@ public sealed class TransactionWriteExceptionFilter : ExceptionFilterAttribute
 
     private static ObjectResult? Map(Exception exception) => exception switch
     {
+        TransactionBeforeInitDateException { RowIndexes: { } rowIndexes } => new ObjectResult(new
+        {
+            code = CoreFinanceErrorCodes.TransactionBeforeInitDate, message = exception.Message, rowIndexes
+        }) { StatusCode = StatusCodes.Status409Conflict },
         TransactionBeforeInitDateException => Error(StatusCodes.Status409Conflict,
             CoreFinanceErrorCodes.TransactionBeforeInitDate, exception.Message),
         BalanceRecalculationDisabledException => Error(StatusCodes.Status409Conflict,
             CoreFinanceErrorCodes.BalanceRecalculationDisabled, exception.Message),
         ResourceLockTimeoutException => Error(StatusCodes.Status409Conflict, CoreFinanceErrorCodes.AccountBusy,
             CoreFinanceMessages.AccountBusy),
+        IdempotencyKeyReusedException => Error(StatusCodes.Status409Conflict, CoreFinanceErrorCodes.IdempotencyKeyReused,
+            exception.Message),
         EntityNotFoundException => Error(StatusCodes.Status404NotFound, CoreFinanceErrorCodes.ResourceNotFound,
             CoreFinanceMessages.RecordNotFound),
         _ => null
