@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using CoreFinance.Api.BackgroundServices;
+using CoreFinance.Application.Configuration;
 using CoreFinance.Application.Interfaces;
 using Npgsql;
 
@@ -850,6 +851,93 @@ public sealed class BalanceRecalculationPostgresTests(ITestOutputHelper output)
         (await StateAsync(fixture, card)).Status.Should().Be(BalanceRecalculationStatus.UpToDate);
     }
 
+    /// <summary>
+    ///     (EN) Rows locked before the first CreditLimit keep no limit after unlock, also when the job runs, until the user
+    ///     requests a recalculation from the first row; then they get 8,900,000 and 8,700,000, and the row after them and
+    ///     the account 8,400,000. A statement limit that differs on the first row then refuses the lock with 409
+    ///     available_limit_lock_mismatch and locks no row; the equal number locks.<br />
+    ///     (VI) Dòng bị khóa trước khi có CreditLimit lần đầu vẫn không có số khả dụng sau khi mở khóa, kể cả khi job chạy,
+    ///     cho tới khi user yêu cầu tính lại từ dòng đầu; khi đó chúng nhận 8.900.000 và 8.700.000, dòng sau và account nhận
+    ///     8.400.000. Sau đó số ngân hàng báo lệch ở dòng đầu làm việc khóa bị từ chối 409 available_limit_lock_mismatch và
+    ///     không dòng nào bị khóa; số khớp thì khóa được.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Compute_Formerly_Locked_Rows_Only_After_Unlock_And_A_Recalculation_Request()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        // The host of the fixture has recalculation off and refuses the request. This one has it on and no job, so only
+        // RunDueAsync calculates.
+        var host = fixture.Factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.PostConfigure<BalanceRecalculationSettings>(settings => settings.Enabled = true);
+            services.Remove(services.Single(service =>
+                service.ImplementationType == typeof(BalanceRecalculationWorker)));
+        }));
+        using var api = BackendFinanceClient.Authenticate(host.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false
+        }), await fixture.LoginTokenAsync("recalc-card-unlocked"));
+        var card = await CreateCardAsync(api, null, "-2000000");
+        var first = await CreateTransactionAsync(api, card, Day1, -100_000m, increase: 1_000_000m);
+        var marker = await CreateTransactionAsync(api, card, Day2, -200_000m);
+        var after = await CreateTransactionAsync(api, card, Day3, -300_000m);
+        await RunDueAsync(fixture, clock);
+        await LockToAsync(api, card, marker);
+        await PutCardAsync(api, card, "10000000", "-2000000");
+        await RunDueAsync(fixture, clock);
+        (await LimitsAsync(fixture, first, marker, after)).Should().Equal(null, null, 8_400_000m);
+
+        // Act: unlock all rows, then let the job run without a request
+        await OkAsync(api.PostFormAsync($"{AccountRoute}/{card}/unlock-balance", new Dictionary<string, string>()));
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await LockedRowsAsync(fixture, card)).Should().BeEmpty();
+        (await LimitsAsync(fixture, first, marker, after)).Should().Equal(null, null, 8_400_000m);
+
+        // Act: the user requests the recalculation from the first row
+        using (var requested = await api.PostFormAsync($"{AccountRoute}/{card}/recalculate-balance/{first}",
+                   new Dictionary<string, string>()))
+            requested.StatusCode.Should().Be(HttpStatusCode.Accepted, await requested.Content.ReadAsStringAsync());
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await LimitsAsync(fixture, first, marker, after)).Should().Equal(8_900_000m, 8_700_000m, 8_400_000m);
+        (await BalancesAsync(fixture, first, marker, after)).Should().Equal(-2_100_000m, -2_300_000m, -2_600_000m);
+        (await AccountLimitAsync(fixture, card)).Should().Be(8_400_000m);
+        (await CurrentBalanceAsync(fixture, card)).Should().Be(-2_600_000m);
+        (await StateAsync(fixture, card)).Status.Should().Be(BalanceRecalculationStatus.UpToDate);
+
+        // Arrange: a PUT without IncreaseCreditLimit would clear it, so the form sends it again
+        var form = TransactionForm(card, Day1, first, -100_000m, increase: 1_000_000m);
+        form["AvailableLimitBank"] = "8950000";
+        await PutTransactionAsync(api, first, form);
+        await RunDueAsync(fixture, clock);
+        var version = (await OkAsync(api.GetAsync($"{TransactionRoute}/{marker}"))).GetProperty("version").GetString()!;
+
+        // Act
+        using var refused = await api.PostFormAsync($"{AccountRoute}/{card}/lock-balance/{marker}",
+            new Dictionary<string, string> { ["version"] = version });
+
+        // Assert
+        var body = await refused.Content.ReadAsStringAsync();
+        refused.StatusCode.Should().Be(HttpStatusCode.Conflict, body);
+        using var error = JsonDocument.Parse(body);
+        error.RootElement.GetProperty("code").GetString().Should().Be("available_limit_lock_mismatch");
+        (await LockedRowsAsync(fixture, card)).Should().BeEmpty();
+
+        // Act
+        form["AvailableLimitBank"] = "8900000";
+        await PutTransactionAsync(api, first, form);
+        await RunDueAsync(fixture, clock);
+        await LockToAsync(api, card, marker);
+
+        // Assert
+        (await LockedRowsAsync(fixture, card)).Should().BeEquivalentTo([first, marker]);
+    }
+
     // ------------------------------------------------------------------ when a mark is run
 
     /// <summary>
@@ -1566,6 +1654,10 @@ public sealed class BalanceRecalculationPostgresTests(ITestOutputHelper output)
     private static Task<decimal?> AccountLimitAsync(Thm3PostgresFixture fixture, Guid accountId) =>
         fixture.ReadAsync(database => database.Accounts.IgnoreQueryFilters().AsNoTracking()
             .Where(account => account.Id == accountId).Select(account => account.AvailableLimit).SingleAsync());
+
+    private static Task<List<Guid>> LockedRowsAsync(Thm3PostgresFixture fixture, Guid accountId) =>
+        fixture.ReadAsync(database => database.Transactions.IgnoreQueryFilters().AsNoTracking()
+            .Where(row => row.AccountId == accountId && row.IsBalanceLocked).Select(row => row.Id).ToListAsync());
 
     // The same number on the card and on all its rows, as a client wrote it before the system computed it.
     private static Task<int> StoreLimitsAsync(Thm3PostgresFixture fixture, Guid accountId, decimal available) =>
