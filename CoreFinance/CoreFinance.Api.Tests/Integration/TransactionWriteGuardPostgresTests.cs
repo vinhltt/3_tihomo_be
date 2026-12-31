@@ -414,10 +414,11 @@ public sealed class TransactionWriteGuardPostgresTests
 
     /// <summary>
     ///     (EN) While the account lock is held elsewhere, the debt writes (payment, disbursement, linking an existing
-    ///     transaction as either, debt delete, debt close) answer 409 `concurrency_conflict`, which the caller treats as
-    ///     temporary, and write nothing.<br />
+    ///     transaction as either, releasing a payment, debt delete, debt close) answer 409 `concurrency_conflict`, which
+    ///     the caller treats as temporary, and write nothing.<br />
     ///     (VI) Khi khóa account đang bị giữ, các thao tác ghi nợ (thanh toán, giải ngân, liên kết giao dịch có sẵn làm
-    ///     một trong hai, xóa khoản, đóng khoản) trả 409 `concurrency_conflict`, bên gọi coi là tạm thời, và không ghi gì.
+    ///     một trong hai, hủy thanh toán, xóa khoản, đóng khoản) trả 409 `concurrency_conflict`, bên gọi coi là tạm thời,
+    ///     và không ghi gì.
     /// </summary>
     [Fact]
     public async Task Debt_Writes_Should_Return_409_ConcurrencyConflict_And_Write_Nothing_When_The_Lock_Wait_Times_Out()
@@ -437,6 +438,11 @@ public sealed class TransactionWriteGuardPostgresTests
         var recorded = await ReplyAsync(api.PostJsonAsync(PaymentPath(closedDebtId, Guid.NewGuid()),
             PaymentBody(accountId, "2026-05-10")));
         recorded.Status.Should().Be(HttpStatusCode.OK, recorded.Raw);
+        var releasedDebtId = Guid.NewGuid();
+        var releasedPaymentId = Guid.NewGuid();
+        var releasable = await ReplyAsync(api.PostJsonAsync(PaymentPath(releasedDebtId, releasedPaymentId),
+            PaymentBody(accountId, "2026-05-10")));
+        releasable.Status.Should().Be(HttpStatusCode.OK, releasable.Raw);
         var before = await SnapshotAsync(fixture);
         await using var held = await AccountLock.HoldAsync(fixture, api.UserId, accountId);
         var watch = Stopwatch.StartNew();
@@ -444,6 +450,7 @@ public sealed class TransactionWriteGuardPostgresTests
         // Act
         (string Name, Task<Reply> Reply)[] requests =
         [
+            ("release payment", ReplyAsync(api.PostJsonAsync(ReleasePath(releasedDebtId, releasedPaymentId), new { }))),
             ("payment", ReplyAsync(api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()),
                 PaymentBody(accountId, "2026-05-10")))),
             ("disbursement", ReplyAsync(api.PostJsonAsync(DisbursementPath(Guid.NewGuid()),
@@ -466,31 +473,53 @@ public sealed class TransactionWriteGuardPostgresTests
     }
 
     /// <summary>
-    ///     (EN) Releasing a payment does not wait for the account lock.<br />
-    ///     (VI) Gỡ liên kết thanh toán không chờ khóa account.
+    ///     (EN) Releasing takes the account lock only after its checks: while the lock is held elsewhere, a payment held by
+    ///     another debt or by the disbursement answers 404, a permanently locked one 409, and an unknown one 200, all at
+    ///     once and without writing.<br />
+    ///     (VI) Hủy thanh toán chỉ lấy khóa account sau khi kiểm xong: khi khóa đang bị giữ, thanh toán đang thuộc khoản
+    ///     khác hoặc là giải ngân trả 404, thanh toán bị khóa vĩnh viễn trả 409, thanh toán không tồn tại trả 200, tất cả
+    ///     trả ngay và không ghi gì.
     /// </summary>
     [Fact]
-    public async Task Release_Should_Not_Wait_For_The_Account_Lock()
+    public async Task Release_Refusals_And_Unknown_Payments_Should_Answer_Without_Waiting_For_The_Account_Lock()
     {
         // Arrange
         await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        using var api = await fixture.LoginAsync("guard-no-lock");
+        using var api = await fixture.LoginAsync("guard-release-refuse");
         var accountId = await api.CreateAccountAsync("Release account");
         var debtId = Guid.NewGuid();
-        var released = Guid.NewGuid();
-        var recorded = await ReplyAsync(api.PostJsonAsync(PaymentPath(debtId, released),
-            PaymentBody(accountId, "2026-05-10")));
-        recorded.Status.Should().Be(HttpStatusCode.OK, recorded.Raw);
+        var paymentId = Guid.NewGuid();
+        var closedDebtId = Guid.NewGuid();
+        var permanentPaymentId = Guid.NewGuid();
+        foreach (var (path, body) in new[]
+                 {
+                     (PaymentPath(debtId, paymentId), PaymentBody(accountId, "2026-05-10")),
+                     (DisbursementPath(debtId), DisbursementBody(accountId, "2026-05-10")),
+                     (PaymentPath(closedDebtId, permanentPaymentId), PaymentBody(accountId, "2026-05-10")),
+                     ($"{DebtRoute}/{closedDebtId}/close", new { })
+                 })
+        {
+            var seeded = await ReplyAsync(api.PostJsonAsync(path, body));
+            seeded.Status.Should().Be(HttpStatusCode.OK, seeded.Raw);
+        }
 
+        var before = await SnapshotAsync(fixture);
         await using var held = await AccountLock.HoldAsync(fixture, api.UserId, accountId);
         var watch = Stopwatch.StartNew();
 
         // Act
-        var release = await ReplyAsync(api.PostJsonAsync($"{DebtRoute}/{debtId}/payments/{released}/release", new { }));
+        var otherDebt = await ReplyAsync(api.PostJsonAsync(ReleasePath(Guid.NewGuid(), paymentId), new { }));
+        var disbursement = await ReplyAsync(api.PostJsonAsync(ReleasePath(debtId, debtId), new { }));
+        var permanent = await ReplyAsync(api.PostJsonAsync(ReleasePath(closedDebtId, permanentPaymentId), new { }));
+        var unknown = await ReplyAsync(api.PostJsonAsync(ReleasePath(debtId, Guid.NewGuid()), new { }));
 
         // Assert
-        release.Status.Should().Be(HttpStatusCode.OK, release.Raw);
-        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4.5));
+        watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4.5), "no answer waits for the five-second lock");
+        AssertError(otherDebt, HttpStatusCode.NotFound, "debt_payment_not_found", "payment of another debt");
+        AssertError(disbursement, HttpStatusCode.NotFound, "debt_payment_not_found", "the disbursement");
+        AssertError(permanent, HttpStatusCode.Conflict, "debt_linked_transaction_locked", "permanent payment");
+        unknown.Status.Should().Be(HttpStatusCode.OK, unknown.Raw);
+        (await SnapshotAsync(fixture)).Should().Be(before);
     }
 
     /// <summary>
@@ -516,8 +545,19 @@ public sealed class TransactionWriteGuardPostgresTests
             DisbursementBody(accountId, "2026-05-10")));
         linked.Status.Should().Be(HttpStatusCode.OK, linked.Raw);
         var linkedId = linked.Json.GetProperty("transactionId").GetGuid();
+        var smallReceipt = await CreateTransactionAsync(api, accountId, OnInitDate, spent: 0m, revenue: 10m);
+        var dollarAccountId = await api.CreateAccountAsync("Dollar account");
+        var dollars = await CreateTransactionAsync(api, dollarAccountId, OnInitDate, spent: 850m);
+        await fixture.ExecuteSqlAsync("UPDATE accounts SET currency = 'USD' WHERE id = @id",
+            new NpgsqlParameter("id", dollarAccountId));
+        var borrowedDebtId = Guid.NewGuid();
+        var cancelled = await ScheduleAsync(api, borrowedDebtId, "borrow");
+        await fixture.ExecuteSqlAsync("UPDATE expected_transactions SET status = 2 WHERE id = @id",
+            new NpgsqlParameter("id", cancelled));
+        var lentDebtId = Guid.NewGuid();
+        var receivable = await ScheduleAsync(api, lentDebtId, "lend");
         var before = await SnapshotAsync(fixture);
-        await using var held = await AccountLock.HoldAsync(fixture, api.UserId, accountId);
+        await using var held = await AccountLock.HoldAsync(fixture, api.UserId, accountId, dollarAccountId);
         (string Name, HttpStatusCode Status, string Code, Func<Task<HttpResponseMessage>> Request)[] requests =
         [
             ("confirm a missing period with an empty actual", HttpStatusCode.NotFound, "expected_transaction_not_found",
@@ -537,7 +577,21 @@ public sealed class TransactionWriteGuardPostgresTests
                 () => api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()),
                     PaymentLinkBody(free, principal: 1m))),
             ("link a confirmed transaction", HttpStatusCode.Conflict, "already_linked",
-                () => api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()), PaymentLinkBody(taken)))
+                () => api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()), PaymentLinkBody(taken))),
+            ("link a transaction of another debt", HttpStatusCode.Conflict, "already_linked",
+                () => api.PostJsonAsync(DisbursementPath(Guid.NewGuid()), DisbursementLinkBody(linkedId))),
+            ("link the other side", HttpStatusCode.BadRequest, "debt_transaction_direction_mismatch",
+                () => api.PostJsonAsync(DisbursementPath(Guid.NewGuid()), DisbursementLinkBody(free))),
+            ("link a disbursement of another amount", HttpStatusCode.BadRequest, "debt_transaction_amount_mismatch",
+                () => api.PostJsonAsync(DisbursementPath(Guid.NewGuid()), DisbursementLinkBody(smallReceipt))),
+            ("link a transaction that is not VND", HttpStatusCode.BadRequest, "debt_account_not_vnd",
+                () => api.PostJsonAsync(PaymentPath(Guid.NewGuid(), Guid.NewGuid()), PaymentLinkBody(dollars))),
+            ("link to an installment that is not pending", HttpStatusCode.Conflict, "debt_installment_not_pending",
+                () => api.PostJsonAsync(PaymentPath(borrowedDebtId, Guid.NewGuid()),
+                    PaymentLinkBody(free, installmentId: cancelled))),
+            ("link to an installment of the other direction", HttpStatusCode.Conflict,
+                "debt_installment_direction_mismatch", () => api.PostJsonAsync(
+                    PaymentPath(lentDebtId, Guid.NewGuid()), PaymentLinkBody(free, installmentId: receivable)))
         ];
         var watch = Stopwatch.StartNew();
 
@@ -554,6 +608,80 @@ public sealed class TransactionWriteGuardPostgresTests
 
         watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(4.5), "no refusal waits for the five-second lock");
         (await SnapshotAsync(fixture)).Should().Be(before);
+    }
+
+    /// <summary>
+    ///     (EN) A link re-checks the transaction once it holds the account lock. An amount or direction changed during the
+    ///     wait answers the code of the first check, a debt link or a period answers already linked, a soft delete answers
+    ///     404, a move to another account 409 `concurrency_conflict`, and nothing is written; a change of the description
+    ///     alone still links.<br />
+    ///     (VI) Gắn giao dịch kiểm lại giao dịch sau khi giữ khóa account. Số tiền hoặc chiều đổi trong lúc chờ trả mã của
+    ///     lần kiểm đầu, có liên kết nợ hoặc kỳ trả đã liên kết, bị xóa mềm trả 404, chuyển account trả 409
+    ///     `concurrency_conflict`, và không ghi gì; chỉ đổi mô tả thì vẫn gắn.
+    /// </summary>
+    [Theory]
+    [InlineData("payment", "amount", HttpStatusCode.BadRequest, "debt_transaction_amount_mismatch")]
+    [InlineData("payment", "direction", HttpStatusCode.BadRequest, "debt_transaction_direction_mismatch")]
+    [InlineData("payment", "debt link", HttpStatusCode.Conflict, "already_linked")]
+    [InlineData("payment", "period", HttpStatusCode.Conflict, "already_linked")]
+    [InlineData("payment", "soft delete", HttpStatusCode.NotFound, "actual_transaction_not_found")]
+    [InlineData("payment", "account", HttpStatusCode.Conflict, "concurrency_conflict")]
+    [InlineData("payment", "description", HttpStatusCode.OK, null)]
+    [InlineData("disbursement", "amount", HttpStatusCode.BadRequest, "debt_transaction_amount_mismatch")]
+    [InlineData("disbursement", "period", HttpStatusCode.Conflict, "already_linked")]
+    [InlineData("disbursement", "soft delete", HttpStatusCode.NotFound, "actual_transaction_not_found")]
+    [InlineData("disbursement", "description", HttpStatusCode.OK, null)]
+    public async Task Link_Should_Check_Again_A_Transaction_That_Changed_While_It_Waited_For_The_Account_Lock(
+        string kind, string change, HttpStatusCode status, string? code)
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var api = await fixture.LoginAsync("guard-link-changed");
+        var accountId = await api.CreateAccountAsync("Changed link account");
+        var otherAccountId = await api.CreateAccountAsync("Changed link target");
+        var periodId = await api.CreateExpectedAsync(new DateTime(2026, 5, 10), 10m, accountId: accountId);
+        var payment = string.Equals(kind, "payment", StringComparison.Ordinal);
+        var id = await CreateTransactionAsync(api, accountId, OnInitDate, spent: payment ? 850m : 0m,
+            revenue: payment ? 0m : 5000m);
+        var debtId = Guid.NewGuid();
+        var sql = change switch
+        {
+            "amount" => "UPDATE transactions SET spent_amount = spent_amount * 2, revenue_amount = revenue_amount * 2 WHERE id = @id",
+            "direction" => "UPDATE transactions SET spent_amount = revenue_amount, revenue_amount = spent_amount WHERE id = @id",
+            "debt link" => "UPDATE transactions SET debt_id = @other, debt_link_id = @other, debt_link_kind = 1 WHERE id = @id",
+            "period" => "UPDATE expected_transactions SET status = 1, actual_transaction_id = @id WHERE id = @period",
+            "soft delete" => "UPDATE transactions SET is_deleted = '20260510000000' WHERE id = @id",
+            "account" => "UPDATE transactions SET account_id = @account WHERE id = @id",
+            _ => "UPDATE transactions SET description = 'Changed while waiting' WHERE id = @id"
+        };
+        await using var held = await AccountLock.HoldAsync(fixture, api.UserId, accountId);
+        var linking = ReplyAsync(payment
+            ? api.PostJsonAsync(PaymentPath(debtId, Guid.NewGuid()), PaymentLinkBody(id))
+            : api.PostJsonAsync(DisbursementPath(debtId), DisbursementLinkBody(id)));
+        await held.WaitForWaitersAsync(1, linking);
+        (await fixture.ExecuteSqlAsync(sql, new NpgsqlParameter("id", id), new NpgsqlParameter("period", periodId),
+            new NpgsqlParameter("account", otherAccountId), new NpgsqlParameter("other", Guid.NewGuid())))
+            .Should().Be(1);
+        var changed = await SnapshotAsync(fixture);
+
+        // Act
+        await held.ReleaseAsync();
+        var reply = await linking;
+
+        // Assert
+        if (code is null)
+        {
+            reply.Status.Should().Be(status, reply.Raw);
+            var row = await fixture.ReadAsync(database => database.Transactions.AsNoTracking()
+                .SingleAsync(transaction => transaction.Id == id));
+            row.DebtId.Should().Be(debtId);
+            row.Description.Should().Be("Changed while waiting");
+        }
+        else
+        {
+            AssertError(reply, status, code, change);
+            (await SnapshotAsync(fixture)).Should().Be(changed);
+        }
     }
 
     /// <summary>
@@ -1237,7 +1365,22 @@ public sealed class TransactionWriteGuardPostgresTests
     private static string PaymentPath(Guid debtId, Guid paymentId) =>
         $"{DebtRoute}/{debtId}/payments/{paymentId}/record";
 
+    private static string ReleasePath(Guid debtId, Guid paymentId) =>
+        $"{DebtRoute}/{debtId}/payments/{paymentId}/release";
+
     private static string DisbursementPath(Guid debtId) => $"{DebtRoute}/{debtId}/disbursement";
+
+    // A schedule of one installment of 850; returns its id.
+    private static async Task<Guid> ScheduleAsync(BackendFinanceClient api, Guid debtId, string direction)
+    {
+        var reply = await ReplyAsync(api.PostJsonAsync($"{DebtRoute}/{debtId}/schedules/1", new
+        {
+            direction, firstDueDate = "2026-05-31", debtName = "Car loan",
+            installments = new[] { new { principal = 800m, interest = 50m } }
+        }));
+        reply.Status.Should().Be(HttpStatusCode.OK, reply.Raw);
+        return reply.Json.GetProperty("installments")[0].GetProperty("id").GetGuid();
+    }
 
     private static object PaymentBody(Guid accountId, string paymentDate, Guid? installmentId = null,
         decimal principal = 800m) => new
@@ -1249,8 +1392,8 @@ public sealed class TransactionWriteGuardPostgresTests
     private static object DisbursementBody(Guid accountId, string date, decimal amount = 5000m) =>
         new { mode = "create", direction = "borrow", amount, accountId, date, debtName = "Car loan" };
 
-    private static object PaymentLinkBody(Guid transactionId, decimal principal = 800m) =>
-        new { mode = "link", direction = "borrow", principal, interest = 50m, transactionId };
+    private static object PaymentLinkBody(Guid transactionId, decimal principal = 800m, Guid? installmentId = null) =>
+        new { mode = "link", direction = "borrow", principal, interest = 50m, transactionId, installmentId };
 
     private static object DisbursementLinkBody(Guid transactionId) =>
         new { mode = "link", direction = "borrow", amount = 5000m, transactionId };

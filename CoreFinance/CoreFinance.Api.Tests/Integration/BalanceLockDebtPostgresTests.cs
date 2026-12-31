@@ -11,11 +11,11 @@ namespace CoreFinance.Api.Tests.Integration;
 /// <summary>
 ///     (EN) Real HTTP + PostgreSQL proof of the internal debt API against a locked account: a write that would add or
 ///     remove a row of the region answers 409 transaction_balance_locked and changes nothing, with and without the balance
-///     lock triggers, while linking, releasing, closing and unlinking locked rows still works. Closing and deleting a debt
-///     queue behind the account lock of its linked transactions.<br />
+///     lock triggers, while linking, releasing, closing and unlinking locked rows still works. Linking, releasing, closing
+///     and deleting queue behind the account lock of the transactions they write.<br />
 ///     (VI) Bằng chứng HTTP + PostgreSQL thật cho API nợ nội bộ với account đang khóa: thao tác thêm hoặc bỏ dòng của đoạn
 ///     khóa trả 409 transaction_balance_locked và không đổi gì, dù bật hay tắt trigger khóa số dư, còn gắn, hủy, đóng và gỡ
-///     liên kết dòng khóa vẫn được. Đóng và xóa khoản nợ xếp hàng sau khóa account của các giao dịch đang liên kết.
+///     liên kết dòng khóa vẫn được. Gắn, hủy, đóng và xóa xếp hàng sau khóa account của các giao dịch mà chúng ghi.
 /// </summary>
 [Trait("Category", "Characterization")]
 public sealed class BalanceLockDebtPostgresTests
@@ -185,37 +185,12 @@ public sealed class BalanceLockDebtPostgresTests
         var debt = await SeedDebtAsync(world);
         var raced = onDisbursementAccount ? debt.Disbursing : debt.Paying;
         if (operation == "unlock") await LockThroughAsync(world.Fixture, raced.Marker);
-        // The order in which lock to and unlock write the rows. Close and delete save them by id: SavedFirst, then
-        // SavedLast. So a writer that takes no account lock holds SavedFirst and needs SavedLast, the other way round.
-        (await world.Fixture.ReadAsync(database => database.Database.SqlQuery<Guid>(
-                $"SELECT id AS \"Value\" FROM transactions WHERE account_id = {raced.Id} AND user_id = {world.Api.UserId} AND is_deleted IS NULL AND debt_creation_ref IS NULL")
-            .ToListAsync())).Should().Equal(raced.SavedLast, raced.Held, raced.SavedFirst, raced.Marker);
-        var version = (await world.Fixture.ReadAsync(database =>
-            database.Transactions.AsNoTracking().SingleAsync(row => row.Id == raced.Marker))).Version;
-
-        Task<Reply> locking;
-        Task<Reply> ending;
 
         // Act
-        await using (var connection = await world.Fixture.OpenConnectionAsync())
-        await using (var holder = await connection.BeginTransactionAsync())
-        {
-            // A row that no debt write touches stops lock to or unlock after its first row.
-            await using var hold = new NpgsqlCommand("SELECT 1 FROM transactions WHERE id = @id FOR UPDATE",
-                connection, holder);
-            hold.Parameters.AddWithValue("id", raced.Held);
-            await hold.ExecuteNonQueryAsync();
-            locking = SendAsync(operation == "unlock"
-                ? world.Api.PostFormAsync($"/api/Account/{raced.Id}/unlock-balance", new Dictionary<string, string>())
-                : world.Api.PostFormAsync($"/api/Account/{raced.Id}/lock-balance/{raced.Marker}",
-                    new Dictionary<string, string> { ["version"] = version.ToString(CultureInfo.InvariantCulture) }));
-            await WaitForLockWaitersAsync(world.Fixture, 1, locking);
-            ending = SendAsync(EndAsync(world, write, debt.Id));
-            await WaitForLockWaitersAsync(world.Fixture, 2, locking, ending);
-        }
-
-        var lockReply = await locking;
-        var endReply = await ending;
+        // Close and delete save the rows by id: SavedFirst, then SavedLast. So a writer that takes no account lock holds
+        // SavedFirst and needs SavedLast, the other way round from lock to and unlock.
+        var (lockReply, endReply) = await SendDuringLockOrUnlockAsync(world, raced, operation,
+            () => EndAsync(world, write, debt.Id));
 
         // Assert
         using (new AssertionScope())
@@ -224,17 +199,7 @@ public sealed class BalanceLockDebtPostgresTests
             endReply.Status.Should().Be(HttpStatusCode.OK, endReply.Body);
         }
 
-        var accounts = await world.Fixture.ReadAsync(database => database.Accounts.AsNoTracking().ToListAsync());
-        var rows = await world.Fixture.ReadAsync(database => database.Transactions.IgnoreQueryFilters()
-            .AsNoTracking().ToListAsync());
-        var locked = operation == "lock-to";
-        accounts.Single(account => account.Id == raced.Id).LastLockedTransactionId
-            .Should().Be(locked ? raced.Marker : null);
-        accounts.Where(account => account.Id != raced.Id)
-            .Should().OnlyContain(account => account.LastLockedTransactionId == null);
-        rows.Where(row => row.IsBalanceLocked).Select(row => row.Id).Should().BeEquivalentTo(
-            locked ? new[] { raced.SavedLast, raced.Held, raced.SavedFirst, raced.Marker } : Array.Empty<Guid>());
-
+        var rows = await AssertLockOutcomeAsync(world, raced, operation);
         var linked = rows.Where(row => debt.Linked.Contains(row.Id)).ToList();
         linked.Should().HaveCount(5);
         if (write == "close")
@@ -252,6 +217,93 @@ public sealed class BalanceLockDebtPostgresTests
         var installment = await world.Fixture.ReadAsync(database => database.ExpectedTransactions.AsNoTracking()
             .SingleAsync(row => row.Id == debt.InstallmentId));
         installment.Status.Should().Be(ExpectedTransactionStatus.Cancelled);
+    }
+
+    /// <summary>
+    ///     (EN) Releasing a payment, or linking a transaction as a payment or as a disbursement, while a lock to or unlock
+    ///     of the account has written that row and not committed waits for it: both answer 200, the link and the installment
+    ///     are as after the debt write alone, the other links stay, and the flags of the rows match the marker.<br />
+    ///     (VI) Hủy thanh toán, hoặc gắn giao dịch làm thanh toán hay giải ngân, khi lock to hoặc unlock account đã ghi
+    ///     dòng đó mà chưa commit thì chờ: cả hai trả 200, liên kết và kỳ đúng như khi chỉ có thao tác nợ, các liên kết
+    ///     khác giữ nguyên, và cờ của các dòng khớp với mốc.
+    /// </summary>
+    [Theory]
+    [InlineData("release", "unlock")]
+    [InlineData("release", "lock-to")]
+    [InlineData("link-payment", "unlock")]
+    [InlineData("link-payment", "lock-to")]
+    [InlineData("link-disbursement", "unlock")]
+    [InlineData("link-disbursement", "lock-to")]
+    public async Task DebtLink_Should_Finish_After_A_Running_Lock_Or_Unlock(string write, string operation)
+    {
+        // Arrange
+        await using var world = await World.CreateAsync("lock-debt-link-race");
+        var debt = await SeedDebtAsync(world);
+        var raced = debt.Paying;
+        // The row that lock to or unlock has written when the debt write arrives.
+        var target = raced.SavedLast;
+        var seededPayment = await world.Fixture.ReadAsync(database => database.Transactions.AsNoTracking()
+            .Where(row => row.Id == target).Select(row => row.DebtLinkId).SingleAsync());
+        var paymentId = Guid.NewGuid();
+        var lentDebtId = Guid.NewGuid();
+        var paymentLink = new
+        {
+            mode = "link", direction = "borrow", principal = 800m, interest = 50m, transactionId = target,
+            installmentId = debt.InstallmentId
+        };
+
+        Task<HttpResponseMessage> Release(Guid? payment) =>
+            world.Api.PostJsonAsync($"{Debt(debt.Id)}/payments/{payment}/release", new { });
+
+        Task<HttpResponseMessage> LinkPayment() =>
+            world.Api.PostJsonAsync($"{Debt(debt.Id)}/payments/{paymentId}/record", paymentLink);
+
+        await world.OkAsync(Release(seededPayment));
+        if (write == "release") await world.OkAsync(LinkPayment());
+        // The balances count as calculated again. Rewriting the table in date order restores the scan order, which the
+        // writes above changed.
+        await world.Fixture.ExecuteSqlAsync("""
+            DELETE FROM account_balance_states;
+            CREATE INDEX raced_scan_order ON transactions (account_id, transaction_date);
+            CLUSTER transactions USING raced_scan_order;
+            DROP INDEX raced_scan_order
+            """);
+
+        // Act
+        var (lockReply, writeReply) = await SendDuringLockOrUnlockAsync(world, raced, operation, () => write switch
+        {
+            "release" => Release(paymentId),
+            "link-payment" => LinkPayment(),
+            _ => world.Api.PostJsonAsync($"{Debt(lentDebtId)}/disbursement",
+                new { mode = "link", direction = "lend", amount = 850m, transactionId = target })
+        });
+
+        // Assert
+        using (new AssertionScope())
+        {
+            lockReply.Status.Should().Be(HttpStatusCode.OK, lockReply.Body);
+            writeReply.Status.Should().Be(HttpStatusCode.OK, writeReply.Body);
+        }
+
+        var rows = await AssertLockOutcomeAsync(world, raced, operation);
+        (Guid? DebtId, Guid? LinkId, DebtLinkKind? Kind) expected = write switch
+        {
+            "release" => (null, null, null),
+            "link-payment" => (debt.Id, paymentId, DebtLinkKind.Payment),
+            _ => (lentDebtId, lentDebtId, DebtLinkKind.Disbursement)
+        };
+        var written = rows.Single(row => row.Id == target);
+        (written.DebtId, written.DebtLinkId, written.DebtLinkKind).Should().Be(expected);
+        written.DebtLinkPermanent.Should().BeFalse();
+        written.IsDeleted.Should().BeNull();
+        rows.Where(row => debt.Linked.Contains(row.Id) && row.Id != target)
+            .Should().HaveCount(4).And.OnlyContain(row => row.DebtId == debt.Id && row.DebtLinkId != null);
+
+        var installment = await world.Fixture.ReadAsync(database => database.ExpectedTransactions.AsNoTracking()
+            .SingleAsync(row => row.Id == debt.InstallmentId));
+        (installment.Status, installment.ActualTransactionId).Should().Be(write == "link-payment"
+            ? (ExpectedTransactionStatus.Confirmed, (Guid?)target)
+            : (ExpectedTransactionStatus.Pending, null));
     }
 
     /// <summary>
@@ -290,6 +342,59 @@ public sealed class BalanceLockDebtPostgresTests
         AssertError(reply, HttpStatusCode.Conflict, CoreFinanceErrorCodes.ConcurrencyConflict, write)
             .Should().Be(CoreFinanceMessages.AccountBusy);
         (await SnapshotAsync(world.Fixture)).Should().Be(before);
+    }
+
+    // Sends the write while a lock to up to the marker, or an unlock of everything, has written SavedLast and is stopped
+    // before Held, so it has not committed: the write has to queue behind it.
+    private static async Task<(Reply Locking, Reply Writing)> SendDuringLockOrUnlockAsync(World world,
+        RacedAccount raced, string operation, Func<Task<HttpResponseMessage>> write)
+    {
+        if (operation == "unlock") await LockThroughAsync(world.Fixture, raced.Marker);
+        // The order in which lock to and unlock write the rows.
+        (await world.Fixture.ReadAsync(database => database.Database.SqlQuery<Guid>(
+                $"SELECT id AS \"Value\" FROM transactions WHERE account_id = {raced.Id} AND user_id = {world.Api.UserId} AND is_deleted IS NULL AND debt_creation_ref IS NULL")
+            .ToListAsync())).Should().Equal(raced.SavedLast, raced.Held, raced.SavedFirst, raced.Marker);
+        var version = (await world.Fixture.ReadAsync(database =>
+            database.Transactions.AsNoTracking().SingleAsync(row => row.Id == raced.Marker))).Version;
+
+        Task<Reply> locking;
+        Task<Reply> writing;
+        await using (var connection = await world.Fixture.OpenConnectionAsync())
+        await using (var holder = await connection.BeginTransactionAsync())
+        {
+            // A row that no debt write touches stops lock to or unlock after its first row.
+            await using var hold = new NpgsqlCommand("SELECT 1 FROM transactions WHERE id = @id FOR UPDATE",
+                connection, holder);
+            hold.Parameters.AddWithValue("id", raced.Held);
+            await hold.ExecuteNonQueryAsync();
+            locking = SendAsync(operation == "unlock"
+                ? world.Api.PostFormAsync($"/api/Account/{raced.Id}/unlock-balance", new Dictionary<string, string>())
+                : world.Api.PostFormAsync($"/api/Account/{raced.Id}/lock-balance/{raced.Marker}",
+                    new Dictionary<string, string> { ["version"] = version.ToString(CultureInfo.InvariantCulture) }));
+            await WaitForLockWaitersAsync(world.Fixture, 1, locking);
+            writing = SendAsync(write());
+            await WaitForLockWaitersAsync(world.Fixture, 2, locking, writing);
+        }
+
+        return (await locking, await writing);
+    }
+
+    // The raced account is locked through its marker or fully unlocked, the flags of the rows match it, and the other
+    // accounts stay unlocked. Returns every transaction.
+    private static async Task<List<Transaction>> AssertLockOutcomeAsync(World world, RacedAccount raced,
+        string operation)
+    {
+        var accounts = await world.Fixture.ReadAsync(database => database.Accounts.AsNoTracking().ToListAsync());
+        var rows = await world.Fixture.ReadAsync(database => database.Transactions.IgnoreQueryFilters()
+            .AsNoTracking().ToListAsync());
+        var locked = operation == "lock-to";
+        accounts.Single(account => account.Id == raced.Id).LastLockedTransactionId
+            .Should().Be(locked ? raced.Marker : null);
+        accounts.Where(account => account.Id != raced.Id)
+            .Should().OnlyContain(account => account.LastLockedTransactionId == null);
+        rows.Where(row => row.IsBalanceLocked).Select(row => row.Id).Should().BeEquivalentTo(
+            locked ? new[] { raced.SavedLast, raced.Held, raced.SavedFirst, raced.Marker } : Array.Empty<Guid>());
+        return rows;
     }
 
     private static Task<HttpResponseMessage> EndAsync(World world, string write, Guid debtId) => write == "close"
