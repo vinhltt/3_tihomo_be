@@ -22,7 +22,6 @@ public sealed class CreditLimitMovePostgresTests
     private const string MigrationSuffix = "_MoveAvailableLimits";
     private const string SoftDeletedMarker = "20261229000000";
     private const string FailureMarker = "limit-move-test-failure-7b2a4f";
-    private const string LockRefusedSqlState = "BL001";
 
     // Whole rows with xmin, which changes with every UPDATE of a row, even one that writes equal values.
     private const string TransactionSnapshotSql =
@@ -98,12 +97,11 @@ public sealed class CreditLimitMovePostgresTests
         "AND user_id <> '00000000-0000-0000-0000-000000000000' AND credit_limit IS NOT NULL " +
         "AND available_limit IS NULL";
 
-    private const string MarkMissedCardsAgainSql =
+    private const string MarkCardsAgainSql =
         "UPDATE account_balance_states s SET status = 1, recalculate_from = NULL, " +
         "due_at = now() AT TIME ZONE 'UTC', failure_count = 0 FROM accounts a " +
-        "WHERE a.id = s.account_id AND a.type = 2 AND a.user_id IS NOT NULL " +
-        "AND a.user_id <> '00000000-0000-0000-0000-000000000000' AND a.credit_limit IS NOT NULL " +
-        "AND a.available_limit IS NULL";
+        "WHERE a.id = s.account_id AND a.type = 2 " +
+        "AND a.user_id IS NOT NULL AND a.user_id <> '00000000-0000-0000-0000-000000000000'";
 
     // ------------------------------------------------------------------ move
 
@@ -193,9 +191,10 @@ public sealed class CreditLimitMovePostgresTests
 
     /// <summary>
     ///     (EN) Accounts of every type other than credit card, soft-deleted and negative numbers included, their
-    ///     transactions and a transaction without account are not written at all.<br />
+    ///     transactions and a transaction without account are not written at all, and a locked wallet row with a number
+    ///     does not stop the migration.<br />
     ///     (VI) Account mọi loại khác thẻ tín dụng, kể cả đã xóa mềm và có số âm, giao dịch của chúng và giao dịch
-    ///     không có account không hề bị ghi.
+    ///     không có account không hề bị ghi, và dòng khóa của ví còn số không làm migration dừng.
     /// </summary>
     [Fact]
     public async Task Upgrade_Should_Not_Write_Accounts_Or_Transactions_Of_Another_Type()
@@ -215,6 +214,10 @@ public sealed class CreditLimitMovePostgresTests
         }
 
         await InsertTransactionAsync(fixture, RowId(++number), owner, null, new(46m, null, null, null));
+        // A locked row of another type with a number is no reason to refuse the migration.
+        var wallet = await InsertAccountAsync(fixture, owner, AccountType.Wallet, available: 500m);
+        await InsertTransactionAsync(fixture, RowId(++number), owner, wallet, new(47m, null, null, null));
+        await LockAsync(fixture, wallet, RowId(number));
         var accountsBefore = await ScalarAsync(fixture, OtherTypeAccountSnapshotSql);
         var transactionsBefore = await ScalarAsync(fixture, OtherTypeTransactionSnapshotSql);
 
@@ -409,11 +412,13 @@ public sealed class CreditLimitMovePostgresTests
     /// <summary>
     ///     (EN) Cards with a negative AvailableLimit, a soft-deleted one, one without owner and one whose CreditLimit
     ///     is already filled included, stop the migration: nothing changes, it is not recorded and the message holds
-    ///     their number and no other digit. Negative numbers of rows and of other accounts are not counted. After the
-    ///     numbers are fixed the migration runs.<br />
+    ///     their number and no other digit. Negative numbers of rows and of other accounts are not counted, and the
+    ///     refusal stays this one when a locked card row holds a number too. After the numbers are fixed and the row is
+    ///     unlocked the migration runs.<br />
     ///     (VI) Thẻ có AvailableLimit âm, kể cả thẻ đã xóa mềm, thẻ không có owner và thẻ đã có CreditLimit, làm
     ///     migration dừng: không gì đổi, migration không được ghi nhận và thông báo chỉ có số lượng thẻ, không có chữ
-    ///     số nào khác. Số âm của dòng và của account khác không bị đếm. Sửa số xong thì migration chạy.
+    ///     số nào khác. Số âm của dòng và của account khác không bị đếm, và lời từ chối vẫn là lời này khi còn dòng khóa
+    ///     của thẻ giữ số. Sửa số và mở khóa xong thì migration chạy.
     /// </summary>
     [Fact]
     public async Task Upgrade_Should_Be_Refused_For_Cards_With_A_Negative_AvailableLimit_Until_They_Are_Fixed()
@@ -432,6 +437,8 @@ public sealed class CreditLimitMovePostgresTests
         await InsertTransactionAsync(fixture, RowId(2), owner, valid, new(30m, null, null, null));
         await InsertMarkAsync(fixture, valid, owner, BalanceRecalculationStatus.Pending, new(2026, 3, 5),
             DateTime.UtcNow, 2);
+        // The negative cards are checked before the locked rows.
+        await LockAsync(fixture, valid, RowId(2));
         var tablesBefore = await ReadTablesAsync(fixture);
 
         // Act
@@ -447,6 +454,7 @@ public sealed class CreditLimitMovePostgresTests
         // Act
         await fixture.ExecuteSqlAsync(
             "UPDATE accounts SET available_limit = 1000 WHERE type = 2 AND available_limit < 0");
+        await UnlockAsync(fixture, valid);
         await fixture.MigrateAsync(target);
 
         // Assert
@@ -456,11 +464,12 @@ public sealed class CreditLimitMovePostgresTests
     }
 
     /// <summary>
-    ///     (EN) A locked card row that holds an AvailableLimit, its manual number empty or filled, makes the lock guard
-    ///     refuse the migration with a date as the only message: nothing changes and it is not recorded. After the
-    ///     unlock the migration runs.<br />
-    ///     (VI) Dòng khóa của thẻ còn AvailableLimit, số tay trống hay đã có, làm lớp chặn khóa từ chối migration với
-    ///     thông báo chỉ là ngày: không gì đổi và migration không được ghi nhận. Mở khóa xong thì migration chạy.
+    ///     (EN) Locked card rows that hold an AvailableLimit, a manual number empty or filled, stop the migration with a
+    ///     message that names the reason and their count, without an amount: nothing changes and it is not recorded. A
+    ///     row that is not locked is not counted. After the unlock the migration runs.<br />
+    ///     (VI) Dòng khóa của thẻ còn AvailableLimit, số tay trống hay đã có, làm migration dừng với thông báo nêu lý do
+    ///     và số dòng, không có số tiền: không gì đổi và migration không được ghi nhận. Dòng không khóa không bị đếm.
+    ///     Mở khóa xong thì migration chạy.
     /// </summary>
     [Theory]
     [InlineData(false)]
@@ -476,7 +485,9 @@ public sealed class CreditLimitMovePostgresTests
         decimal? manual = hasManualNumber ? 7m : null;
         await InsertTransactionAsync(fixture, RowId(1), owner, card, new(100m, manual, null, null), Day(1));
         await InsertTransactionAsync(fixture, RowId(2), owner, card, new(200m, null, null, null), Day(2));
+        await InsertTransactionAsync(fixture, RowId(3), owner, card, new(300m, null, null, null), Day(3));
         await LockAsync(fixture, card, RowId(1));
+        await LockAsync(fixture, card, RowId(2));
         var tablesBefore = await ReadTablesAsync(fixture);
 
         // Act
@@ -484,8 +495,8 @@ public sealed class CreditLimitMovePostgresTests
 
         // Assert
         var failure = (await upgrade.Should().ThrowAsync<PostgresException>()).Which;
-        failure.SqlState.Should().Be(LockRefusedSqlState);
-        failure.MessageText.Should().Be("2026-03-01");
+        failure.SqlState.Should().Be(PostgresErrorCodes.RaiseException);
+        failure.MessageText.Should().Be("locked credit card transactions with an old available_limit: 2");
         (await ReadTablesAsync(fixture)).Should().Be(tablesBefore);
         (await ReadAppliedAsync(fixture)).Should().NotContain(target);
 
@@ -499,7 +510,8 @@ public sealed class CreditLimitMovePostgresTests
         (await ReadLimitsAsync(fixture)).Should().BeEquivalentTo(new Dictionary<Guid, Limits>
         {
             [RowId(1)] = new(null, manual ?? 100m, null, null),
-            [RowId(2)] = new(null, 200m, null, null)
+            [RowId(2)] = new(null, 200m, null, null),
+            [RowId(3)] = new(null, 300m, null, null)
         });
     }
 
@@ -634,19 +646,31 @@ public sealed class CreditLimitMovePostgresTests
     }
 
     /// <summary>
-    ///     (EN) A card whose mark the previous job consumed without a limit is the one the runbook counts; its
-    ///     statement marks only that card again, and the next run computes it.<br />
-    ///     (VI) Thẻ bị job của bản trước xử lý mất dấu mà không có số khả dụng chính là thẻ câu đếm của runbook tìm ra;
-    ///     câu đánh dấu lại chỉ đánh dấu thẻ đó, và lượt tính sau cho nó số đúng.
+    ///     (EN) The statement of the runbook marks every owned card again, not only the one the previous job left without
+    ///     a limit, so the next run also corrects the empty and the wrong row of a card whose account holds a number;
+    ///     marks of a wallet and of a card without owner are not written.<br />
+    ///     (VI) Câu lệnh của runbook đánh dấu lại mọi thẻ có owner, không chỉ thẻ bị job của bản trước để trống số, nên
+    ///     lượt tính sau sửa cả dòng trống và dòng sai của thẻ mà account đang có số; dấu của ví và của thẻ không có
+    ///     owner không bị ghi.
     /// </summary>
     [Fact]
-    public async Task Runbook_Should_Count_A_Card_The_Previous_Job_Missed_And_Mark_It_Again()
+    public async Task Runbook_Should_Mark_Every_Owned_Card_Again_So_The_Job_Corrects_Every_Number()
     {
         // Arrange
         var clock = new TestClock();
         await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock,
             targetMigration: PreviousMigrationSuffix);
         var data = await SeedReleaseDataAsync(fixture);
+        var owner = Guid.NewGuid();
+        var stale = await InsertAccountAsync(fixture, owner, available: 1_000_000m);
+        await InsertTransactionAsync(fixture, RowId(9), owner, stale, new(null, null, null, null), Day(1),
+            spent: 100m);
+        await InsertTransactionAsync(fixture, RowId(10), owner, stale, new(null, null, null, null), Day(2),
+            spent: 200m);
+        await InsertMarkAsync(fixture, data.Wallet, owner, BalanceRecalculationStatus.UpToDate, new(2026, 3, 1),
+            DateTime.UtcNow, 0);
+        await InsertMarkAsync(fixture, data.EmptyOwnerCard, Guid.Empty, BalanceRecalculationStatus.UpToDate,
+            new(2026, 3, 1), DateTime.UtcNow, 0);
         await fixture.MigrateAsync(fixture.MigrationId(MigrationSuffix));
         // The previous release knows no CreditLimit: it ends the mark and leaves AvailableLimit empty.
         await fixture.ExecuteSqlAsync("UPDATE account_balance_states SET status = 0 WHERE account_id = @account",
@@ -654,18 +678,43 @@ public sealed class CreditLimitMovePostgresTests
         SynchronizeWithNow(clock);
         clock.Advance(TimeSpan.FromMinutes(61));
         await RunJobOnceAsync(fixture);
+        // A card that holds its number while one row is wrong and one is empty, with nothing left to recalculate it.
+        await fixture.ExecuteSqlAsync(
+            "UPDATE transactions SET available_limit = CASE WHEN id = @wrong THEN 5 END WHERE account_id = @account",
+            Param("wrong", NpgsqlDbType.Uuid, RowId(9)), Param("account", NpgsqlDbType.Uuid, stale));
         var missing = await ScalarAsync(fixture, MissingLimitCountSql);
 
         // Act
-        var marked = await fixture.ExecuteSqlAsync(MarkMissedCardsAgainSql);
+        var marked = await fixture.ExecuteSqlAsync(MarkCardsAgainSql);
         await RunJobOnceAsync(fixture);
 
         // Assert
+        // The count of the runbook sees only the account that lost its number, not the stale rows.
         missing.Should().Be("1");
-        marked.Should().Be(1);
+        // Card, ForeignCard, DeletedCard, CardWithoutLimit and the stale card.
+        marked.Should().Be(5);
         (await ScalarAsync(fixture, MissingLimitCountSql)).Should().Be("0");
-        (await ReadAccountLimitsAsync(fixture))[data.Card].Should()
-            .Be(new AccountLimits(50_000_000m, 60_000_000m));
+        var accounts = await ReadAccountLimitsAsync(fixture);
+        accounts[data.Card].Should().Be(new AccountLimits(50_000_000m, 60_000_000m));
+        accounts[data.ForeignCard].Should().Be(new AccountLimits(5_000_000.50m, 5_001_000.50m));
+        accounts[data.DeletedCard].Should().Be(new AccountLimits(300m, 250m));
+        accounts[data.CardWithoutLimit].Should().Be(new AccountLimits(null, null));
+        accounts[stale].Should().Be(new AccountLimits(1_000_000m, 999_700m));
+        var rows = await ReadLimitsAsync(fixture);
+        rows.ToDictionary(row => row.Key, row => row.Value.Available).Should().BeEquivalentTo(
+            new Dictionary<Guid, decimal?>
+            {
+                [RowId(1)] = 47_500_000m,
+                [RowId(2)] = 57_500_000m,
+                [RowId(3)] = 60_000_000m,
+                [RowId(4)] = 250m,
+                [RowId(5)] = null,
+                [RowId(6)] = null,
+                [RowId(7)] = null,
+                [RowId(8)] = 45m,
+                [RowId(9)] = 999_900m,
+                [RowId(10)] = 999_700m
+            });
     }
 
     // ------------------------------------------------------------------ seeds

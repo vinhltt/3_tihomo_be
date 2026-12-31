@@ -30,9 +30,9 @@ public interface IAccountBalanceRepository
 
     /// <summary>
     ///     (EN) Empties AvailableLimit of every transaction of the account, soft-deleted ones included, for an account
-    ///     that stops being a credit card. Call it inside a transaction that holds the account lock.<br />
-    ///     (VI) Để trống AvailableLimit của mọi giao dịch của account, kể cả dòng đã xóa mềm, cho account thôi là thẻ tín
-    ///     dụng. Gọi trong transaction đang giữ khóa account.
+    ///     that becomes or stops being a credit card. Call it inside a transaction that holds the account lock.<br />
+    ///     (VI) Để trống AvailableLimit của mọi giao dịch của account, kể cả dòng đã xóa mềm, cho account đổi sang hoặc
+    ///     khỏi thẻ tín dụng. Gọi trong transaction đang giữ khóa account.
     /// </summary>
     /// <param name="accountId">(EN) The account.<br />(VI) Account.</param>
     /// <param name="cancellationToken">(EN) Cancels the write.<br />(VI) Hủy thao tác ghi.</param>

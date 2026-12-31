@@ -81,15 +81,14 @@ public class AccountService(
     ///     (EN) Replaces the account under the lock of the transaction writes: an optional field left null is cleared,
     ///     except CreditLimit, which keeps the stored value. InitDate may equal the stored day or be earlier; without a
     ///     stored day, any day up to today (UTC+7). The sent AvailableLimit is ignored for a credit card: one that stays
-    ///     a card keeps the stored value, and a change into or out of a card leaves it empty, on the transactions too when
-    ///     the account stops being a card. A new InitialBalance, InitDate or CreditLimit, or a change into or out of a
-    ///     card, marks the account for recalculation from its first transaction.<br />
+    ///     a card keeps the stored value, and a change into or out of a card leaves it empty, on every transaction of the
+    ///     account too. A new InitialBalance, InitDate or CreditLimit, or a change into or out of a card, marks the
+    ///     account for recalculation from its first transaction.<br />
     ///     (VI) Thay toàn bộ account dưới cùng khóa với đường ghi giao dịch: field tùy chọn để null thì bị xóa, trừ
     ///     CreditLimit được giữ số đang lưu. InitDate được bằng hoặc sớm hơn ngày đang lưu; chưa lưu ngày thì nhận mọi
     ///     ngày không muộn hơn hôm nay (UTC+7). AvailableLimit được gửi bị bỏ qua với thẻ tín dụng: vẫn là thẻ thì giữ số
-    ///     đang lưu, đổi sang hoặc khỏi thẻ thì để trống, khi thôi là thẻ thì để trống cả trên giao dịch. Đổi
-    ///     InitialBalance, InitDate hoặc CreditLimit, hoặc đổi sang hay khỏi thẻ, đánh dấu account tính lại từ giao dịch
-    ///     đầu.
+    ///     đang lưu, đổi sang hoặc khỏi thẻ thì để trống, cả trên mọi giao dịch của account. Đổi InitialBalance,
+    ///     InitDate hoặc CreditLimit, hoặc đổi sang hay khỏi thẻ, đánh dấu account tính lại từ giao dịch đầu.
     /// </remarks>
     /// <exception cref="ValidationException">
     ///     (EN) The request is invalid, InitDate moves later, or the CreditLimit to be stored plus InitialBalance exceeds
@@ -148,8 +147,9 @@ public class AccountService(
                 await writeGuard.EnsureNothingLockedAsync(entity);
             if (await _unitOfWork.Repository<Account, Guid>().UpdateAsync(entity) == 0)
                 throw new UpdateFailedException(CoreFinanceMessages.EntityUpdateFailed);
-            // The recalculation leaves accounts of other types alone, so the computed numbers are removed here.
-            if (wasCard && !isCard)
+            // A number a client sent must not stay on a transaction until the recalculation has run, and soft-deleted
+            // rows are never recalculated, so a change into or out of a card removes the numbers here.
+            if (wasCard != isCard)
                 await accountBalances.ClearAvailableLimitsAsync(id);
             // The account is recalculated from its first transaction.
             if (openingChanged || creditLimitChanged)

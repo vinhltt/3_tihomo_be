@@ -18,8 +18,10 @@ public class UpdateTransactionRequestValidator : AbstractValidator<TransactionUp
         RuleFor(x => x.Id).NotEmpty();
         RuleFor(x => x.AccountId).NotEmpty();
         RuleFor(x => x.TransactionDate).NotEmpty();
-        RuleFor(x => x.RevenueAmount).GreaterThanOrEqualTo(0);
-        RuleFor(x => x.SpentAmount).GreaterThanOrEqualTo(0);
+        RuleFor(x => x.RevenueAmount).GreaterThanOrEqualTo(0)
+            .LessThanOrEqualTo(CreateTransactionRequestValidator.MaxStoredBalance);
+        RuleFor(x => x.SpentAmount).GreaterThanOrEqualTo(0)
+            .LessThanOrEqualTo(CreateTransactionRequestValidator.MaxStoredBalance);
         RuleFor(x => x.CategoryType).IsInEnum();
         RuleFor(x => x.BalanceManual).InclusiveBetween(-CreateTransactionRequestValidator.MaxStoredBalance,
             CreateTransactionRequestValidator.MaxStoredBalance);
@@ -29,5 +31,11 @@ public class UpdateTransactionRequestValidator : AbstractValidator<TransactionUp
             CreateTransactionRequestValidator.MaxStoredBalance);
         RuleFor(x => x.AvailableLimitBank).InclusiveBetween(-CreateTransactionRequestValidator.MaxStoredBalance,
             CreateTransactionRequestValidator.MaxStoredBalance);
+        RuleFor(x => x.AvailableLimitCompare).InclusiveBetween(-CreateTransactionRequestValidator.MaxStoredBalance,
+            CreateTransactionRequestValidator.MaxStoredBalance);
+        RuleFor(x => x.IncreaseCreditLimit).InclusiveBetween(-CreateTransactionRequestValidator.MaxStoredBalance,
+            CreateTransactionRequestValidator.MaxStoredBalance);
+        RuleFor(x => x.UsedPercent).InclusiveBetween(-CreateTransactionRequestValidator.MaxStoredPercent,
+            CreateTransactionRequestValidator.MaxStoredPercent);
     }
 }

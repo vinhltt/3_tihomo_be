@@ -6,10 +6,18 @@ LOCK TABLE accounts IN SHARE ROW EXCLUSIVE MODE;
 DO $$
 DECLARE
     negative bigint;
+    locked_rows bigint;
 BEGIN
     SELECT count(*) INTO negative FROM accounts WHERE type = 2 AND available_limit < 0;
     IF negative > 0 THEN
         RAISE EXCEPTION 'credit card accounts with a negative available_limit: %', negative;
+    END IF;
+    SELECT count(*) INTO locked_rows
+    FROM transactions t
+    JOIN accounts a ON a.id = t.account_id
+    WHERE a.type = 2 AND t.is_balance_locked AND t.available_limit IS NOT NULL;
+    IF locked_rows > 0 THEN
+        RAISE EXCEPTION 'locked credit card transactions with an old available_limit: %', locked_rows;
     END IF;
 END $$;
 

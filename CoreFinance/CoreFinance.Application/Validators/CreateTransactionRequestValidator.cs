@@ -15,7 +15,7 @@ public class CreateTransactionRequestValidator : AbstractValidator<TransactionCr
     internal const decimal MaxStoredBalance = 9999999999999999.99m;
 
     // Largest value of the decimal(5,2) UsedPercent column.
-    private const decimal MaxStoredPercent = 999.99m;
+    internal const decimal MaxStoredPercent = 999.99m;
 
     /// <summary>
     ///     Initializes a new instance of the <see cref="CreateTransactionRequestValidator" /> class. (EN)<br />

@@ -24,24 +24,33 @@ namespace CoreFinance.Infrastructure.Migrations
             // nothing.
             migrationBuilder.Sql("LOCK TABLE accounts IN SHARE ROW EXCLUSIVE MODE;");
 
-            // A negative number cannot be a credit limit, and the migration does not correct amounts. The message
-            // holds the count only.
+            // A negative number cannot be a credit limit, and the migration does not correct amounts. A locked card row
+            // with an old number cannot be written; its user unlocks it and the migration runs again. This check answers
+            // first with a readable message, and the balance lock trigger stays on as the last guard. Each message holds
+            // a count only.
             migrationBuilder.Sql(
                 """
                 DO $$
                 DECLARE
                     negative bigint;
+                    locked_rows bigint;
                 BEGIN
                     SELECT count(*) INTO negative FROM accounts WHERE type = 2 AND available_limit < 0;
                     IF negative > 0 THEN
                         RAISE EXCEPTION 'credit card accounts with a negative available_limit: %', negative;
                     END IF;
+                    SELECT count(*) INTO locked_rows
+                    FROM transactions t
+                    JOIN accounts a ON a.id = t.account_id
+                    WHERE a.type = 2 AND t.is_balance_locked AND t.available_limit IS NOT NULL;
+                    IF locked_rows > 0 THEN
+                        RAISE EXCEPTION 'locked credit card transactions with an old available_limit: %', locked_rows;
+                    END IF;
                 END $$;
                 """);
 
             // Cards only (type 2), soft-deleted ones included; a value already stored in the target wins. Rows without
-            // an old number are not written, so a locked one does not stop the migration. A locked row with a number is
-            // refused by the balance lock trigger, which stays on: its user unlocks it and the migration runs again.
+            // an old number are not written, so a locked one does not stop the migration.
             migrationBuilder.Sql(
                 """
                 UPDATE accounts

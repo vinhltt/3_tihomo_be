@@ -333,26 +333,32 @@ public sealed class CreditLimitContractPostgresTests
     }
 
     /// <summary>
-    ///     (EN) A card that becomes another type empties AvailableLimit of all its own transactions, soft-deleted ones
-    ///     included, and keeps their manual and bank values; rows of another owner and of another account stay.<br />
-    ///     (VI) Thẻ đổi sang loại khác thì để trống AvailableLimit của mọi giao dịch của chính nó, kể cả dòng đã xóa
-    ///     mềm, và giữ số tạm, số ngân hàng; dòng của owner khác và của account khác giữ nguyên.
+    ///     (EN) A change into or out of a credit card, with or without a CreditLimit, empties AvailableLimit of all the
+    ///     account's own transactions before any recalculation runs, soft-deleted ones included, and keeps their manual
+    ///     and bank values; rows of another owner and of another account stay.<br />
+    ///     (VI) Đổi sang hoặc khỏi thẻ tín dụng, có hay không có CreditLimit, để trống AvailableLimit của mọi giao dịch
+    ///     của chính account trước khi có lượt tính lại nào, kể cả dòng đã xóa mềm, và giữ số tạm, số ngân hàng; dòng
+    ///     của owner khác và của account khác giữ nguyên.
     /// </summary>
     [Theory]
-    [InlineData("Wallet")]
-    [InlineData("DebitCard")]
-    public async Task Put_Account_Should_Empty_The_Limits_Of_Its_Transactions_When_It_Stops_Being_A_Card(string type)
+    [InlineData("CreditCard", "Wallet", null)]
+    [InlineData("CreditCard", "DebitCard", null)]
+    [InlineData("Wallet", "CreditCard", "5000000")]
+    [InlineData("Wallet", "CreditCard", null)]
+    public async Task Put_Account_Should_Empty_The_Limits_Of_Its_Transactions_When_It_Goes_Into_Or_Out_Of_Card(
+        string storedType, string sentType, string? sentCreditLimit)
     {
         // Arrange
         await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        using var api = await fixture.LoginAsync("limit-leave-card");
-        var card = await CreateAccountAsync(api, "CreditCard", ("CreditLimit", "5000000"));
-        var otherCard = await CreateAccountAsync(api, "CreditCard", ("CreditLimit", "5000000"));
-        var first = await CreateRowAsync(api, card);
-        var second = await CreateRowAsync(api, card);
-        var deleted = await CreateRowAsync(api, card);
-        var foreign = await CreateRowAsync(api, card);
-        var other = await CreateRowAsync(api, otherCard);
+        using var api = await fixture.LoginAsync("limit-card-change");
+        var storedCreditLimit = storedType == "CreditCard" ? "5000000" : null;
+        var account = await CreateAccountAsync(api, storedType, ("CreditLimit", storedCreditLimit));
+        var otherAccount = await CreateAccountAsync(api, storedType, ("CreditLimit", storedCreditLimit));
+        var first = await CreateRowAsync(api, account);
+        var second = await CreateRowAsync(api, account);
+        var deleted = await CreateRowAsync(api, account);
+        var foreign = await CreateRowAsync(api, account);
+        var other = await CreateRowAsync(api, otherAccount);
         (await SendAsync(api.DeleteAsync($"{TransactionRoute}/{deleted}"))).Status.Should().Be(HttpStatusCode.OK);
         foreach (var row in new[] { first, second, deleted, foreign, other })
             await StoreRowLimitsAsync(fixture, row, 700m, 11m, 22m);
@@ -360,7 +366,8 @@ public sealed class CreditLimitContractPostgresTests
         await ClearMarksAsync(fixture);
 
         // Act
-        var reply = await SendAsync(PutAccountAsync(api, card, type, "1000000"));
+        var reply = await SendAsync(PutAccountAsync(api, account, sentType, "1000000",
+            ("CreditLimit", sentCreditLimit)));
 
         // Assert
         reply.Status.Should().Be(HttpStatusCode.OK, reply.Body);
@@ -374,8 +381,8 @@ public sealed class CreditLimitContractPostgresTests
 
         (await RowAsync(fixture, foreign)).AvailableLimit.Should().Be(700m);
         (await RowAsync(fixture, other)).AvailableLimit.Should().Be(700m);
-        (await AccountAsync(fixture, card)).AvailableLimit.Should().BeNull();
-        await AssertMarkedFromTheStartAsync(fixture, card);
+        (await AccountAsync(fixture, account)).AvailableLimit.Should().BeNull();
+        await AssertMarkedFromTheStartAsync(fixture, account);
     }
 
     /// <summary>
@@ -412,23 +419,26 @@ public sealed class CreditLimitContractPostgresTests
     }
 
     /// <summary>
-    ///     (EN) A failure while a card becomes another type, on the emptied rows, on the mark or at commit, leaves the
-    ///     account, its rows and the marks as they were; the same request succeeds without the failure.<br />
-    ///     (VI) Lỗi khi thẻ đổi sang loại khác, ở các dòng được để trống, ở dấu hay lúc commit, giữ nguyên account, các
-    ///     dòng và dấu; cùng request đó thành công khi không còn lỗi.
+    ///     (EN) A failure while a card becomes another type, on the emptied rows, on the mark or at commit, or while
+    ///     another account becomes a card, on the emptied rows, leaves the account, its rows and the marks as they were;
+    ///     the same request succeeds without the failure.<br />
+    ///     (VI) Lỗi khi thẻ đổi sang loại khác, ở các dòng được để trống, ở dấu hay lúc commit, hoặc khi account khác đổi
+    ///     thành thẻ, ở các dòng được để trống, giữ nguyên account, các dòng và dấu; cùng request đó thành công khi không
+    ///     còn lỗi.
     /// </summary>
     [Theory]
-    [InlineData("clear", "BEFORE UPDATE", "transactions")]
-    [InlineData("mark", "BEFORE INSERT OR UPDATE", "account_balance_states")]
-    [InlineData("commit", "AFTER UPDATE", "accounts")]
-    public async Task Put_Account_Should_Change_Nothing_When_Leaving_Card_Fails_Halfway(string failurePoint,
-        string timing, string table)
+    [InlineData("CreditCard", "Wallet", "clear", "BEFORE UPDATE", "transactions")]
+    [InlineData("CreditCard", "Wallet", "mark", "BEFORE INSERT OR UPDATE", "account_balance_states")]
+    [InlineData("CreditCard", "Wallet", "commit", "AFTER UPDATE", "accounts")]
+    [InlineData("Wallet", "CreditCard", "clear", "BEFORE UPDATE", "transactions")]
+    public async Task Put_Account_Should_Change_Nothing_When_A_Card_Type_Change_Fails_Halfway(string storedType,
+        string sentType, string failurePoint, string timing, string table)
     {
         // Arrange
         await using var fixture = await Thm3PostgresFixture.CreateAsync();
-        using var api = await fixture.LoginAsync("limit-leave-card-fail");
-        var card = await CreateAccountAsync(api, "CreditCard", ("CreditLimit", "5000000"));
-        var row = await CreateRowAsync(api, card);
+        using var api = await fixture.LoginAsync("limit-card-change-fail");
+        var account = await CreateAccountAsync(api, storedType, ("CreditLimit", "5000000"));
+        var row = await CreateRowAsync(api, account);
         await StoreRowLimitsAsync(fixture, row, 700m, 11m, 22m);
         await ClearMarksAsync(fixture);
         // A sequence keeps its value through a rollback, so it shows that the failure was reached.
@@ -448,12 +458,12 @@ public sealed class CreditLimitContractPostgresTests
         var before = await SnapshotAsync(fixture);
 
         // Act
-        var failed = await SucceedsAsync(() => PutAccountAsync(api, card, "Wallet", "1000000"));
+        var failed = await SucceedsAsync(() => PutAccountAsync(api, account, sentType, "1000000"));
         var after = await SnapshotAsync(fixture);
         var hit = await fixture.ReadAsync(database => database.Database
             .SqlQueryRaw<bool>("SELECT is_called AS \"Value\" FROM limit_test_hits").SingleAsync());
         await fixture.ExecuteSqlAsync($"DROP TRIGGER limit_test_fail ON {table}");
-        var retried = await SendAsync(PutAccountAsync(api, card, "Wallet", "1000000"));
+        var retried = await SendAsync(PutAccountAsync(api, account, sentType, "1000000"));
 
         // Assert
         hit.Should().BeTrue("the request must reach the failure");
@@ -882,6 +892,35 @@ public sealed class CreditLimitContractPostgresTests
         (Guid, DateTime?)[] marks = marked ? [(account, RowDate)] : [];
         (await MarksAsync(fixture)).Select(mark => (mark.AccountId, mark.RecalculateFrom)).Should()
             .BeEquivalentTo(marks);
+    }
+
+    /// <summary>
+    ///     (EN) A PUT with a number its column cannot hold is a 400 that names the field, and changes neither the row nor
+    ///     the marks.<br />
+    ///     (VI) PUT với số mà cột không lưu được trả 400 nêu tên field, và không đổi dòng lẫn dấu.
+    /// </summary>
+    [Theory]
+    [InlineData("IncreaseCreditLimit", OverStorageLimit)]
+    [InlineData("AvailableLimitCompare", "-" + OverStorageLimit)]
+    [InlineData("UsedPercent", "1000")]
+    [InlineData("RevenueAmount", OverStorageLimit)]
+    [InlineData("SpentAmount", OverStorageLimit)]
+    public async Task Put_Should_Answer_400_And_Change_Nothing_For_A_Number_Out_Of_Range(string field, string value)
+    {
+        // Arrange
+        await using var fixture = await Thm3PostgresFixture.CreateAsync();
+        using var api = await fixture.LoginAsync("limit-row-range");
+        var card = await CreateAccountAsync(api, "CreditCard", ("CreditLimit", "5000000"));
+        var row = await CreateRowAsync(api, card);
+        await ClearMarksAsync(fixture);
+        var before = await SnapshotAsync(fixture);
+
+        // Act
+        var reply = await SendAsync(PutRowAsync(api, row, card, (field, value)));
+
+        // Assert
+        AssertErrorKeys(reply, field);
+        (await SnapshotAsync(fixture)).Should().Be(before);
     }
 
     // ------------------------------------------------------------------ the forms of the web
@@ -1343,7 +1382,7 @@ public sealed class CreditLimitContractPostgresTests
         return (account.CreditLimit, account.AvailableLimit);
     }
 
-    // Stands in for the recalculation, which does not compute limits yet, and sets the inputs of a row.
+    // Writes known limit numbers straight into a row, so these contract tests do not depend on the recalculation job.
     private static async Task StoreRowLimitsAsync(Thm3PostgresFixture fixture, Guid id, decimal available,
         decimal manual, decimal bank) =>
         (await fixture.ExecuteSqlAsync(

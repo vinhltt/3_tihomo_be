@@ -924,14 +924,14 @@ public partial class AccountServiceTests
     }
 
     /// <summary>
-    ///     Verifies that UpdateAsync marks a change into or out of a credit card from the first transaction, and clears
-    ///     the limits of the transactions only when the account stops being a card, under the lock and before the commit.
+    ///     Verifies that UpdateAsync marks a change into or out of a credit card from the first transaction and clears
+    ///     the limits of the transactions, under the lock and before the commit, and does neither for another change.
     ///     (EN)<br />
-    ///     Xác minh rằng UpdateAsync đánh dấu từ đầu khi đổi sang hoặc khỏi thẻ tín dụng, và chỉ để trống hạn mức của
-    ///     giao dịch khi account thôi là thẻ, dưới khóa và trước khi commit. (VI)
+    ///     Xác minh rằng UpdateAsync đánh dấu từ đầu và để trống hạn mức của giao dịch khi đổi sang hoặc khỏi thẻ tín
+    ///     dụng, dưới khóa và trước khi commit, và không làm cả hai khi đổi kiểu khác. (VI)
     /// </summary>
     [Theory]
-    [InlineData(AccountType.Wallet, AccountType.CreditCard, true, false)]
+    [InlineData(AccountType.Wallet, AccountType.CreditCard, true, true)]
     [InlineData(AccountType.CreditCard, AccountType.Wallet, true, true)]
     [InlineData(AccountType.CreditCard, AccountType.DebitCard, true, true)]
     [InlineData(AccountType.CreditCard, AccountType.CreditCard, false, false)]
