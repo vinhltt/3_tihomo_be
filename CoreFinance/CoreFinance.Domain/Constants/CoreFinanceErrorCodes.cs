@@ -202,6 +202,12 @@ public static class CoreFinanceErrorCodes
     /// </summary>
     public const string BalanceLockMismatch = "balance_lock_mismatch";
     /// <summary>
+    ///     (EN) On a credit card, an available limit the bank reported differs from the calculated one in the region to
+    ///     lock.<br />
+    ///     (VI) Với thẻ tín dụng, số khả dụng ngân hàng báo lệch số tính được trong đoạn cần khóa.
+    /// </summary>
+    public const string AvailableLimitLockMismatch = "available_limit_lock_mismatch";
+    /// <summary>
     ///     (EN) The region to lock has a missing balance, or its recalculation is pending or failed.<br />
     ///     (VI) Đoạn cần khóa có số dư trống, hoặc đang chờ tính lại hay tính lỗi.
     /// </summary>
