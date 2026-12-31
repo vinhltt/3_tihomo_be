@@ -1,3 +1,4 @@
+using CoreFinance.Domain.Enums;
 using FluentValidation.Results;
 
 namespace CoreFinance.Application.DTOs.Transaction;
@@ -27,6 +28,12 @@ public class TransactionBulkCreateRequest
     ///     (VI) Key của header Idempotency-Key để gửi lại an toàn; null khi không gửi header.
     /// </summary>
     public string? IdempotencyKey { get; set; }
+
+    /// <summary>
+    ///     (EN) Where the key comes from; keys of different sources never collide. An HTTP request keeps the default.<br />
+    ///     (VI) Nguồn của key; key khác nguồn không đụng nhau. Request HTTP giữ giá trị mặc định.
+    /// </summary>
+    public IdempotencySource Source { get; set; } = IdempotencySource.Api;
 
     /// <summary>
     ///     (EN) Values the caller could not read, named like "Items[3].RevenueAmount", or "Items[3]" for a whole row. They

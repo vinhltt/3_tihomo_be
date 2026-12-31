@@ -380,6 +380,53 @@ public partial class TransactionBulkServiceTests
     }
 
     /// <summary>
+    ///     (EN) The same key value stored under the other source does not count: the batch is written and recorded under its
+    ///     own source, and a resend under that source returns its ids.<br />
+    ///     (VI) Cùng giá trị key đã lưu dưới nguồn khác không được tính: lô được ghi và lưu dưới nguồn của nó, và gửi lại
+    ///     dưới nguồn đó trả id của nó.
+    /// </summary>
+    [Theory]
+    [InlineData(IdempotencySource.Api, IdempotencySource.Message)]
+    [InlineData(IdempotencySource.Message, IdempotencySource.Api)]
+    public async Task CreateAsync_ShouldKeepKeysApart_WhenTheSameKeyHasAnotherSource(IdempotencySource source,
+        IdempotencySource other)
+    {
+        // Arrange
+        var harness = new Harness();
+        var date = new DateTime(2026, 3, 10, 9, 0, 0);
+        var stored = new IdempotencyRecord
+        {
+            Source = other, IdempotencyKey = Key, AccountId = Guid.CreateVersion7(), RequestHash = "other"
+        };
+        harness.Records.Add(stored);
+        TransactionBulkCreateRequest Request()
+        {
+            var request = harness.KeyedBatch(Row(date));
+            request.Source = source;
+            return request;
+        }
+
+        // Act
+        var first = await harness.Service(_mapper).CreateAsync(Request());
+        var again = await harness.Service(_mapper).CreateAsync(Request());
+
+        // Assert
+        again.Ids.Should().Equal(first.Ids);
+        harness.Created.Should().ContainSingle();
+        harness.Records.Should().HaveCount(2).And.Subject.Last().Source.Should().Be(source);
+    }
+
+    /// <summary>
+    ///     (EN) A request that names no source uses the source Api.<br />
+    ///     (VI) Request không nêu nguồn dùng nguồn Api.
+    /// </summary>
+    [Fact]
+    public void CreateAsync_ShouldUseTheApiSource_WhenTheRequestNamesNone()
+    {
+        new TransactionBulkCreateRequest().Source.Should().Be(IdempotencySource.Api);
+    }
+
+    /// <summary>
     ///     (EN) A found key with the same content returns the stored ids without checking rows or InitDate again and
     ///     without writing.<br />
     ///     (VI) Key đã có và cùng nội dung thì trả id đã lưu, không kiểm lại dòng hay InitDate và không ghi gì.

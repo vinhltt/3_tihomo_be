@@ -249,6 +249,167 @@ public class LogPrivacyTests
     }
 
     /// <summary>
+    ///     (EN) With import writing on, a written batch, a refused batch and a batch the database refuses with a message that
+    ///     repeats the row leave row content out of logs, traces, results and the dead-letter reason.<br />
+    ///     (VI) Khi bật ghi import, lô được ghi, lô bị từ chối và lô bị database từ chối bằng message lặp lại nội dung dòng
+    ///     đều không để nội dung dòng vào log, trace, kết quả và lý do hàng lỗi.
+    /// </summary>
+    [Fact]
+    public async Task PersistedImport_ShouldNotLogTraceOrAnswerWithRowContent()
+    {
+        await using var host = await LogPrivacyHost.CreateOnPostgresAsync();
+        await using var importing = host.WithWebHostBuilder(builder =>
+            builder.UseSetting("ImportPersistence:Enabled", "true"));
+        var harness = importing.Services.GetTestHarness();
+        await harness.Start();
+        harness.Bus.Address.Scheme.Should().Be("loopback", "the harness must replace the RabbitMQ transport");
+        // Waited for by polling: the harness stops waiting for good once the bus was idle for its inactivity time.
+        var published = new PublishedMessages();
+        using var observer = harness.Bus.ConnectPublishObserver(published);
+        Guid accountId, refusedAccountId;
+        var databaseMessage = Marker();
+        using (var scope = importing.Services.CreateScope())
+        {
+            var context = scope.ServiceProvider.GetRequiredService<CoreFinanceDbContext>();
+            var accounts = Enumerable.Range(0, 2).Select(_ => new Account
+            {
+                Id = Guid.CreateVersion7(), UserId = _userId, Name = "Import account", Type = AccountType.Bank,
+                Currency = "USD"
+            }).ToList();
+            context.Accounts.AddRange(accounts);
+            await context.SaveChangesAsync();
+            (accountId, refusedAccountId) = (accounts[0].Id, accounts[1].Id);
+            // The message of the database error repeats the row, as a constraint or trigger error can.
+            await context.Database.ExecuteSqlRawAsync(
+                "CREATE FUNCTION refuse_import() RETURNS trigger LANGUAGE plpgsql AS "
+                + $"'BEGIN RAISE EXCEPTION ''{databaseMessage} % %'', NEW.description, NEW.spent_amount; END';"
+                + "CREATE TRIGGER refuse_import BEFORE INSERT ON transactions FOR EACH ROW "
+                + $"WHEN (NEW.account_id = '{refusedAccountId}') EXECUTE FUNCTION refuse_import();");
+        }
+
+        var forbidden = new List<(string Label, string Value)>
+        {
+            ("spent amount", Spent), ("revenue amount", Revenue), ("row date", "1987-03-19"),
+            ("row date", "03/19/1987"), ("database error message", databaseMessage), ("SQL text", "INSERT INTO")
+        };
+
+        UploadTransactionDataMessage Upload(Guid account, decimal spent)
+        {
+            var fileName = Marker();
+            var description = Marker();
+            var reference = Marker();
+            var raw = Marker();
+            forbidden.AddRange([
+                ("file name", fileName), ("description", description), ("reference", reference), ("raw data", raw)
+            ]);
+            return new UploadTransactionDataMessage
+            {
+                CorrelationId = Guid.CreateVersion7(), FileName = fileName, UploadedAt = DateTime.UtcNow,
+                OwnerId = _userId, AccountId = account, BatchId = Guid.CreateVersion7(),
+                TransactionData =
+                [
+                    new TransactionDataRow
+                    {
+                        TransactionDate = RowDate, Description = description, Reference = reference,
+                        RevenueAmount = decimal.Parse(Revenue, System.Globalization.CultureInfo.InvariantCulture),
+                        SpentAmount = spent, RawData = new Dictionary<string, string> { ["Memo"] = raw }
+                    }
+                ]
+            };
+        }
+
+        var spentAmount = decimal.Parse(Spent, System.Globalization.CultureInfo.InvariantCulture);
+        (UploadTransactionDataMessage Message, string? Code)[] cases =
+        [
+            (Upload(accountId, spentAmount), null),
+            (Upload(accountId, -spentAmount), "invalid_request"),
+            (Upload(refusedAccountId, spentAmount), "persistence_error")
+        ];
+
+        var answers = new List<string>();
+        foreach (var (message, code) in cases)
+        {
+            await harness.Bus.Publish(message);
+            var result = await published.WaitForAsync<TransactionProcessedMessage>(x =>
+                x.CorrelationId == message.CorrelationId);
+            result.ErrorCode.Should().Be(code);
+            result.Success.Should().Be(code == null);
+            answers.Add(System.Text.Json.JsonSerializer.Serialize(result));
+            if (code == null) continue;
+
+            // The fault repeats the message itself by design; its exceptions are what the dead-letter headers carry.
+            var fault = await published.WaitForAsync<Fault<UploadTransactionDataMessage>>(x =>
+                x.Message.CorrelationId == message.CorrelationId);
+            fault.Exceptions.Should().ContainSingle().Which.InnerException.Should().BeNull();
+            answers.Add(System.Text.Json.JsonSerializer.Serialize(fault.Exceptions));
+        }
+
+        host.Logs.Any(log => log.Level == LogEventLevel.Error).Should()
+            .BeTrue("the failures must be logged, or the leak check proves nothing");
+        host.Activities.Should().NotBeEmpty("spans must be captured, or the leak check proves nothing");
+        var databaseRefusal = FailedRowLogs<TransactionDataConsumer>(host, cases[2].Message.CorrelationId)
+            .Should().ContainSingle().Subject;
+        databaseRefusal.Property("ErrorType").Should().Contain("Npgsql.PostgresException");
+        AssertNoLeaks(host, [.. forbidden]);
+        forbidden.Where(item => answers.Any(answer => answer.Contains(item.Value)))
+            .Select(item => item.Label).Should().BeEmpty("results and dead-letter reasons must not carry row content");
+    }
+
+    /// <summary>
+    ///     (EN) An unknown error that refuses an import batch is logged with its error types, inner one included, and neither
+    ///     of its messages nor the row content reaches any log or trace.<br />
+    ///     (VI) Lỗi không xác định làm lô import bị từ chối được log kèm loại lỗi, gồm cả inner, và không message nào của nó
+    ///     hay nội dung dòng xuất hiện trong log hay trace.
+    /// </summary>
+    [Fact]
+    public async Task PersistedImport_ShouldLogTheErrorTypeOnly_WhenAnUnknownErrorRefusesTheBatch()
+    {
+        var marker = Marker();
+        var innerMarker = Marker();
+        var description = Marker();
+        await using var host = new LogPrivacyHost(services => services.Replace(
+            ServiceDescriptor.Scoped<ITransactionBulkService>(_ =>
+            {
+                var service = DispatchProxy.Create<ITransactionBulkService, StubService>();
+                ((StubService)(object)service).Handler = () =>
+                    throw new InvalidOperationException(marker, new FormatException(innerMarker));
+                return service;
+            })));
+        await using var importing = host.WithWebHostBuilder(builder =>
+            builder.UseSetting("ImportPersistence:Enabled", "true"));
+        var harness = importing.Services.GetTestHarness();
+        await harness.Start();
+        harness.Bus.Address.Scheme.Should().Be("loopback", "the harness must replace the RabbitMQ transport");
+        var published = new PublishedMessages();
+        using var observer = harness.Bus.ConnectPublishObserver(published);
+        var message = new UploadTransactionDataMessage
+        {
+            CorrelationId = Guid.CreateVersion7(), FileName = "statement.xlsx", UploadedAt = DateTime.UtcNow,
+            OwnerId = _userId, AccountId = Guid.CreateVersion7(), BatchId = Guid.CreateVersion7(),
+            TransactionData =
+            [
+                new TransactionDataRow
+                {
+                    TransactionDate = RowDate, Description = description,
+                    SpentAmount = decimal.Parse(Spent, System.Globalization.CultureInfo.InvariantCulture)
+                }
+            ]
+        };
+
+        await harness.Bus.Publish(message);
+        // The fault comes after the consumer and MassTransit have logged the failure.
+        await published.WaitForAsync<Fault<UploadTransactionDataMessage>>(x =>
+            x.Message.CorrelationId == message.CorrelationId);
+
+        var refusal = FailedRowLogs<TransactionDataConsumer>(host, message.CorrelationId)
+            .Should().ContainSingle().Subject;
+        refusal.Property("ErrorType").Should()
+            .Be($"{typeof(InvalidOperationException).FullName} -> {typeof(FormatException).FullName}");
+        AssertNoLeaks(host, ("exception message", marker), ("inner exception message", innerMarker),
+            ("description", description), ("spent amount", Spent));
+    }
+
+    /// <summary>
     ///     (EN) A successful request is found by trace id with method, path without query, status and duration.<br />
     ///     (VI) Request thành công tra được theo trace id với method, path không kèm query, status và thời gian xử lý.
     /// </summary>
@@ -719,6 +880,36 @@ public class LogPrivacyTests
         log.Properties.Values.Append(log.Message).Append(log.Exception ?? string.Empty)
             .Any(text => text.Contains(marker))
             .Should().BeFalse("the exception message must not be logged");
+    }
+
+    private sealed class PublishedMessages : IPublishObserver
+    {
+        private readonly System.Collections.Concurrent.ConcurrentQueue<object> _messages = new();
+
+        public async Task<T> WaitForAsync<T>(Func<T, bool> matches) where T : class
+        {
+            var watch = System.Diagnostics.Stopwatch.StartNew();
+            T? found;
+            while ((found = _messages.OfType<T>().FirstOrDefault(matches)) is null)
+            {
+                if (watch.Elapsed > TimeSpan.FromSeconds(30))
+                    throw new TimeoutException($"No matching {typeof(T).Name} was published.");
+                await Task.Delay(20);
+            }
+
+            return found;
+        }
+
+        public Task PrePublish<T>(PublishContext<T> context) where T : class => Task.CompletedTask;
+
+        public Task PostPublish<T>(PublishContext<T> context) where T : class
+        {
+            _messages.Enqueue(context.Message);
+            return Task.CompletedTask;
+        }
+
+        public Task PublishFault<T>(PublishContext<T> context, Exception exception) where T : class =>
+            Task.CompletedTask;
     }
 
     private sealed class FailingResultPublish(string error) : IPublishObserver

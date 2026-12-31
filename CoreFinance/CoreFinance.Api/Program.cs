@@ -51,10 +51,15 @@ builder.Services.AddRecurringGeneration(builder.Configuration);
 // Recalculates marked account balances; off unless BalanceRecalculation:Enabled is set
 builder.Services.AddBalanceRecalculation(builder.Configuration);
 
+// Writes queue imports as transactions; off unless ImportPersistence:Enabled is set
+builder.Services.Configure<ImportPersistenceSettings>(
+    builder.Configuration.GetSection(ImportPersistenceSettings.SectionName));
+builder.Services.AddSingleton<ImportBatchProcessor>();
+
 // Add MassTransit for message consumption
 builder.Services.AddMassTransit(x =>
 {    // Add consumers
-    x.AddConsumer<TransactionDataConsumer>();
+    x.AddConsumer<TransactionDataConsumer, TransactionDataConsumerDefinition>();
 
     x.SetKebabCaseEndpointNameFormatter();
 
@@ -71,19 +76,6 @@ builder.Services.AddMassTransit(x =>
         {
             h.Username(username);
             h.Password(password);
-        });
-
-        // Configure retry policy
-        cfg.UseMessageRetry(r =>
-            r.Exponential(5, TimeSpan.FromSeconds(1), TimeSpan.FromSeconds(60), TimeSpan.FromSeconds(5)));
-
-        // Configure circuit breaker
-        cfg.UseCircuitBreaker(cb =>
-        {
-            cb.TrackingPeriod = TimeSpan.FromMinutes(1);
-            cb.TripThreshold = 15;
-            cb.ActiveThreshold = 10;
-            cb.ResetInterval = TimeSpan.FromMinutes(5);
         });
 
         cfg.ConfigureEndpoints(context);
