@@ -62,8 +62,8 @@ public class UploadTransactionDataMessage
 public class TransactionDataRow
 {
     /// <summary>
-    /// The transaction date (EN)<br/>
-    /// Ngày giao dịch (VI)
+    /// The transaction date. A value without a time zone is read as UTC+7; a UTC value must end with Z (EN)<br/>
+    /// Ngày giao dịch. Giá trị không kèm múi giờ được hiểu là UTC+7; giá trị UTC phải có hậu tố Z (VI)
     /// </summary>
     public DateTime? TransactionDate { get; set; }
 
