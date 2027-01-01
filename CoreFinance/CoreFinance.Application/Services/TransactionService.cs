@@ -7,6 +7,7 @@ using CoreFinance.Application.Utilities;
 using Shared.EntityFramework.DTOs;
 using CoreFinance.Domain.Constants;
 using CoreFinance.Domain.Entities;
+using CoreFinance.Domain.Enums;
 using CoreFinance.Domain.UnitOfWorks;
 using FluentValidation;
 using Microsoft.EntityFrameworkCore;
@@ -79,9 +80,10 @@ public class TransactionService(
 
     /// <summary>
     ///     (EN) Creates a transaction under the account lock and assigns a No when the request has none. It joins the
-    ///     transaction the caller already opened, otherwise it opens and commits its own.<br />
+    ///     transaction the caller already opened, otherwise it opens and commits its own. On a credit card the sent
+    ///     AvailableLimit is ignored and the row is stored without one.<br />
     ///     (VI) Tạo giao dịch dưới khóa account và gán No khi request không gửi. Dùng lại transaction bên gọi đã mở, nếu
-    ///     chưa có thì tự mở và commit.
+    ///     chưa có thì tự mở và commit. Với thẻ tín dụng, AvailableLimit được gửi bị bỏ qua và dòng được lưu để trống.
     /// </summary>
     /// <param name="request">The transaction creation request.</param>
     /// <returns>The created transaction view model.</returns>
@@ -108,6 +110,8 @@ public class TransactionService(
     {
         await writeGuard.LockAccountsAsync([request.AccountId]);
         var account = await writeGuard.RequireOwnedAccountAsync(request.AccountId);
+        // The system computes AvailableLimit of a card: the sent one is dropped before it is validated.
+        if (account?.Type == AccountType.CreditCard) request.AvailableLimit = null;
         ValidateCreate(request);
         TransactionWriteGuard.EnsureNotBeforeInitDate(account, request.TransactionDate);
 
@@ -172,6 +176,20 @@ public class TransactionService(
             // The kept account may be soft deleted: its transaction stays editable and its InitDate still applies.
             var account = await writeGuard.RequireOwnedAccountAsync(request.AccountId,
                 includeDeleted: request.AccountId == entity.AccountId);
+            // The system owns AvailableLimit of a card, so the sent one is replaced before it is validated: a row that
+            // stays on its card keeps the stored value, a move from or to a card empties it.
+            var toCard = account?.Type == AccountType.CreditCard;
+            if (request.AccountId == entity.AccountId)
+            {
+                if (toCard) request.AvailableLimit = entity.AvailableLimit;
+            }
+            else if (toCard || await _unitOfWork.Repository<Account, Guid>().GetNoTrackingEntities()
+                         .IgnoreQueryFilters()
+                         .AnyAsync(old => old.Id == entity.AccountId && old.Type == AccountType.CreditCard))
+            {
+                request.AvailableLimit = null;
+            }
+
             ValidateUpdate(request);
 
             // Exact comparison on purpose: any difference from the stored value, however small, is a change.
@@ -187,6 +205,7 @@ public class TransactionService(
             // Read before mapping: the request overwrites the tracked entity.
             var (oldAccountId, oldDate) = (entity.AccountId, entity.TransactionDate);
             var (oldSpent, oldRevenue, oldNo) = (entity.SpentAmount, entity.RevenueAmount, entity.No);
+            var oldIncreaseCreditLimit = entity.IncreaseCreditLimit;
             Mapper.Map(request, entity);
 
             // Only a move is checked here: which columns a locked row may change is the rule of the trigger.
@@ -205,7 +224,8 @@ public class TransactionService(
                 await writeGuard.MarkForRecalculationAsync(entity.AccountId, entity.TransactionDate);
             }
             else if (entity.SpentAmount != oldSpent || entity.RevenueAmount != oldRevenue ||
-                     entity.TransactionDate != oldDate || entity.No != oldNo)
+                     entity.TransactionDate != oldDate || entity.No != oldNo ||
+                     entity.IncreaseCreditLimit != oldIncreaseCreditLimit)
             {
                 await writeGuard.MarkForRecalculationAsync(entity.AccountId,
                     entity.TransactionDate < oldDate ? entity.TransactionDate : oldDate);

@@ -480,4 +480,142 @@ public class CreateAccountRequestValidatorTests
     }
 
     #endregion
+
+    // ------------------------------------------------------------------ CreditLimit
+
+    // The largest value of decimal(18,2), written out so that the tests do not read it from the code under test.
+    private const decimal StorageLimit = 9999999999999999.99m;
+
+    public static TheoryData<decimal?, decimal> StorableCreditLimits => new()
+    {
+        { null, 100m }, { 0m, 100m }, { 50_000_000m, -2_000_000m }, { StorageLimit, 0m }
+    };
+
+    public static TheoryData<decimal> UnstorableCreditLimits => new()
+    {
+        -0.01m, -50_000_000m, 10000000000000000m, 9999999999999999.995m
+    };
+
+    // CreditLimit and InitialBalance whose sum, the available limit of a new card, is at most the storage limit.
+    public static TheoryData<decimal?, decimal> SumsWithinTheStorageLimit => new()
+    {
+        { StorageLimit - 100m, 100m }, { StorageLimit - 0.01m, 0.01m }, { 0m, StorageLimit },
+        { StorageLimit, -100m }, { null, StorageLimit }
+    };
+
+    public static TheoryData<decimal, decimal> SumsOverTheStorageLimit => new()
+    {
+        { StorageLimit, 0.01m }, { StorageLimit - 100m, 100.01m }, { 0.01m, StorageLimit }, { StorageLimit, StorageLimit }
+    };
+
+    public static TheoryData<AccountType> EveryAccountType => new(Enum.GetValues<AccountType>());
+
+    /// <summary>
+    /// CreditLimit is optional and accepts zero and the largest value of decimal(18,2) (EN)<br />
+    /// CreditLimit tùy chọn, nhận 0 và giá trị lớn nhất của decimal(18,2) (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(StorableCreditLimits))]
+    public void Validator_Should_Accept_CreditLimit_Within_The_Column_Range(decimal? creditLimit, decimal initialBalance)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.CreditLimit = creditLimit;
+        request.InitialBalance = initialBalance;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
+    /// <summary>
+    /// A negative CreditLimit or one above decimal(18,2) is the only error (EN)<br />
+    /// CreditLimit âm hoặc vượt decimal(18,2) là lỗi duy nhất (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UnstorableCreditLimits))]
+    public void Validator_Should_Reject_CreditLimit_Outside_The_Range(decimal creditLimit)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.CreditLimit = creditLimit;
+        // Keeps the sum storable, so only the range rule of CreditLimit can fail.
+        request.InitialBalance = -1m;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().NotBeEmpty().And
+            .OnlyContain(error => error.PropertyName == nameof(request.CreditLimit));
+    }
+
+    /// <summary>
+    /// CreditLimit plus InitialBalance up to the largest value of decimal(18,2) is accepted (EN)<br />
+    /// CreditLimit cộng InitialBalance tới giá trị lớn nhất của decimal(18,2) được chấp nhận (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SumsWithinTheStorageLimit))]
+    public void Validator_Should_Accept_A_Sum_Within_The_Storage_Limit(decimal? creditLimit, decimal initialBalance)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.CreditLimit = creditLimit;
+        request.InitialBalance = initialBalance;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
+    /// <summary>
+    /// CreditLimit plus InitialBalance above decimal(18,2) is rejected on one of the two fields (EN)<br />
+    /// CreditLimit cộng InitialBalance vượt decimal(18,2) bị từ chối trên một trong hai trường (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(SumsOverTheStorageLimit))]
+    public void Validator_Should_Reject_A_Sum_Over_The_Storage_Limit(decimal creditLimit, decimal initialBalance)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.CreditLimit = creditLimit;
+        request.InitialBalance = initialBalance;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().NotBeEmpty().And.OnlyContain(error =>
+            error.PropertyName == nameof(request.CreditLimit) || error.PropertyName == nameof(request.InitialBalance));
+    }
+
+    /// <summary>
+    /// The range and the sum of CreditLimit are checked on every defined account type (EN)<br />
+    /// Miền giá trị và tổng của CreditLimit được kiểm trên mọi loại tài khoản đã định nghĩa (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(EveryAccountType))]
+    public void Validator_Should_Check_CreditLimit_On_Every_Account_Type(AccountType type)
+    {
+        // Arrange
+        var negative = CreateValidRequest();
+        negative.Type = type;
+        negative.CreditLimit = -0.01m;
+        var overflowing = CreateValidRequest();
+        overflowing.Type = type;
+        overflowing.CreditLimit = StorageLimit;
+        overflowing.InitialBalance = 1m;
+
+        // Act
+        var negativeResult = _validator.TestValidate(negative);
+        var overflowingResult = _validator.TestValidate(overflowing);
+
+        // Assert
+        negativeResult.IsValid.Should().BeFalse();
+        overflowingResult.IsValid.Should().BeFalse();
+    }
 }

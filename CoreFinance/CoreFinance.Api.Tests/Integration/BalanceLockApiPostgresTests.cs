@@ -33,6 +33,10 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
     private const string TargetChanged = "balance_lock_target_changed";
     private const string Pending = "balance_lock_pending";
     private const string Mismatch = "balance_lock_mismatch";
+    private const string LimitMismatch = "available_limit_lock_mismatch";
+
+    // The CreditLimit of the card of SeedCardAsync.
+    private const string CreditLimit = "40000000";
 
     private const string SnapshotSql = """
         SELECT concat(
@@ -545,6 +549,208 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
                 IdParameter(accountId)))
             .Should().Be("10000");
         watch.Elapsed.Should().BeLessThan(TimeSpan.FromSeconds(5));
+    }
+
+    // ------------------------------------------------------------------ lock to and the available limit of a card
+
+    /// <summary>
+    ///     (EN) With the marker on the second row of a card, a row of the region whose statement limit differs from its
+    ///     available limit refuses the lock with 409 available_limit_lock_mismatch: a bilingual message with the business
+    ///     date of the first such row and no amount. A statement balance that differs anywhere in the region, a missing
+    ///     balance, a pending recalculation and a stale version are reported first. Nothing changes.<br />
+    ///     (VI) Với mốc ở dòng thứ hai của thẻ, dòng trong đoạn có số khả dụng ngân hàng báo lệch số khả dụng làm lock bị
+    ///     từ chối 409 available_limit_lock_mismatch: thông báo song ngữ có ngày nghiệp vụ của dòng lệch đầu tiên và không
+    ///     có số tiền. Số dư sao kê lệch ở bất kỳ đâu trong đoạn, số dư trống, chờ tính lại và version cũ được báo trước.
+    ///     Không gì đổi.
+    /// </summary>
+    /// <param name="faults">(EN) What is wrong, space separated.<br />(VI) Những gì sai, cách nhau bởi dấu cách.</param>
+    /// <param name="code">(EN) The expected code.<br />(VI) Mã mong đợi.</param>
+    /// <param name="date">(EN) The date the message names, if any.<br />(VI) Ngày thông báo nêu, nếu có.</param>
+    [Theory]
+    [InlineData("limit-differs-middle", LimitMismatch, "2026-03-10")]
+    [InlineData("limit-differs-target", LimitMismatch, "2026-03-15")]
+    [InlineData("limit-differs-target limit-differs-middle", LimitMismatch, "2026-03-10")]
+    [InlineData("limit-differs-middle statement-differs-middle", Mismatch, "2026-03-10")]
+    [InlineData("limit-differs-middle statement-differs-target", Mismatch, "2026-03-15")]
+    [InlineData("limit-differs-target statement-differs-middle", Mismatch, "2026-03-10")]
+    [InlineData("limit-differs-middle null-balance-target", Pending, "2026-03-15")]
+    [InlineData("limit-differs-middle mark-on-target", Pending, null)]
+    [InlineData("limit-differs-middle stale-version", TargetChanged, null)]
+    public async Task LockTo_Should_Check_The_Available_Limit_Of_A_Card_After_The_Balances(string faults, string code,
+        string? date)
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("lock-api-card-refused");
+        var ledger = await SeedCardAsync(fixture, clock, api);
+        await LockThroughAsync(api, ledger.Account, ledger.Rows[1]);
+        var list = faults.Split(' ');
+        foreach (var fault in list.Except(["stale-version"]))
+            await ApplyAsync(fixture, ledger, fault);
+        var version = await VersionAsync(api, ledger.Rows[3]);
+        if (list.Contains("stale-version"))
+            await SetRowAsync(fixture, ledger.Rows[3], "description = 'Changed since read'");
+        var before = await ScalarAsync(fixture, SnapshotSql);
+
+        // Act
+        var reply = await LockAsync(api, ledger.Account, ledger.Rows[3], version);
+
+        // Assert
+        var message = AssertError(reply, HttpStatusCode.Conflict, code, faults);
+        if (code == LimitMismatch)
+            AssertDatedWithoutAmounts(message, date!);
+        else
+            message.Should().Be(code switch
+            {
+                Mismatch => string.Format(CultureInfo.InvariantCulture,
+                    CoreFinanceMessages.BalanceLockMismatchFormat, date),
+                TargetChanged => CoreFinanceMessages.BalanceLockTargetChanged,
+                _ when date != null => string.Format(CultureInfo.InvariantCulture,
+                    CoreFinanceMessages.BalanceLockMissingBalanceFormat, date),
+                _ => CoreFinanceMessages.BalanceLockPending
+            }, faults);
+        (await ScalarAsync(fixture, SnapshotSql)).Should().Be(before);
+        await AssertLockedAsync(fixture, ledger, 2);
+    }
+
+    /// <summary>
+    ///     (EN) A card locks when no row of the region has two different limits: the statement limits equal the computed
+    ///     ones, differ only after the target or on a soft deleted row, or one of the two numbers is missing, the
+    ///     computed one on a card without CreditLimit.<br />
+    ///     (VI) Thẻ khóa được khi không dòng nào trong đoạn có hai số hạn mức khác nhau: số ngân hàng báo bằng số tính
+    ///     được, chỉ lệch sau dòng đích hoặc ở dòng đã xóa mềm, hoặc thiếu một trong hai số, số tính được trên thẻ chưa có
+    ///     CreditLimit.
+    /// </summary>
+    /// <param name="condition">(EN) The state of the two limits.<br />(VI) Trạng thái của hai số hạn mức.</param>
+    [Theory]
+    [InlineData("limit-matches")]
+    [InlineData("limit-differs-after-target")]
+    [InlineData("limit-differs-on-a-deleted-row")]
+    [InlineData("statement-limit-missing")]
+    [InlineData("computed-limit-missing")]
+    public async Task LockTo_Should_Lock_A_Card_When_No_Row_Has_Two_Different_Limits(string condition)
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("lock-api-card-allowed");
+        var withoutLimit = condition == "computed-limit-missing";
+        var ledger = await SeedCardAsync(fixture, clock, api, withoutLimit ? null : CreditLimit);
+        switch (condition)
+        {
+            case "limit-matches":
+                for (var row = 0; row < 4; row++)
+                    await SetStatementLimitAsync(fixture, ledger.Rows[row], Available(row));
+                break;
+            case "limit-differs-after-target":
+                await ApplyAsync(fixture, ledger, condition);
+                break;
+            case "limit-differs-on-a-deleted-row":
+                var deleted = await CreateTransactionAsync(api, ledger.Account, Rows[1].Date.AddHours(1));
+                await SettleAsync(fixture, clock);
+                await DeleteAsync(api, $"{TransactionRoute}/{deleted}");
+                await SettleAsync(fixture, clock);
+                await SetStatementLimitAsync(fixture, deleted, 1m);
+                break;
+            case "computed-limit-missing":
+                await SetStatementLimitAsync(fixture, ledger.Rows[2], Available(2));
+                await SetStatementLimitAsync(fixture, ledger.Rows[3], 1m);
+                break;
+        }
+
+        var version = await VersionAsync(api, ledger.Rows[3]);
+
+        // Act
+        var (status, body) = await LockAsync(api, ledger.Account, ledger.Rows[3], version);
+
+        // Assert
+        status.Should().Be(HttpStatusCode.OK, body);
+        await AssertLockedAsync(fixture, ledger, 4);
+        var limits = await fixture.ReadAsync(database => database.Transactions.AsNoTracking()
+            .Where(row => row.AccountId == ledger.Account).OrderBy(row => row.TransactionDate)
+            .Select(row => row.AvailableLimit).ToListAsync());
+        limits.Should().Equal(Enumerable.Range(0, Rows.Length)
+            .Select(row => withoutLimit ? (decimal?)null : Available(row)));
+    }
+
+    /// <summary>
+    ///     (EN) With CreditLimit 50,000,000 and InitialBalance -2,000,000, an expense of 500,000 whose statement limit is
+    ///     47,450,000 is refused although the request also sent that number as AvailableLimit; corrected to 47,500,000,
+    ///     the card locks.<br />
+    ///     (VI) Với CreditLimit 50.000.000 và InitialBalance -2.000.000, khoản chi 500.000 có số ngân hàng báo 47.450.000 bị
+    ///     từ chối dù request cũng gửi số đó làm AvailableLimit; sửa thành 47.500.000 thì thẻ khóa được.
+    /// </summary>
+    [Fact]
+    public async Task LockTo_Should_Lock_A_Card_After_The_Sent_Statement_Limit_Is_Corrected()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("lock-api-card-fixed");
+        var card = await CreateLimitAccountAsync(api, "CreditCard", "50000000", "-2000000");
+        var form = TransactionForm(card, Rows[0].Date, -500_000m);
+        form["AvailableLimit"] = "47450000";
+        form["AvailableLimitBank"] = "47450000";
+        var (createStatus, created) = await SendAsync(api.PostFormAsync(TransactionRoute, form));
+        createStatus.Should().Be(HttpStatusCode.OK, created);
+        var id = Json(created).GetProperty("id").GetGuid();
+        await SettleAsync(fixture, clock);
+        var ledger = new Ledger(card, [id]);
+
+        // Act
+        var refused = await LockAsync(api, card, id, await VersionAsync(api, id));
+
+        // Assert
+        AssertDatedWithoutAmounts(
+            AssertError(refused, HttpStatusCode.Conflict, LimitMismatch, "a different statement limit"), "2026-03-01");
+        await AssertLockedAsync(fixture, ledger, 0);
+
+        // Act
+        form["Id"] = id.ToString();
+        form["AvailableLimitBank"] = "47500000";
+        var (updateStatus, updated) = await SendAsync(api.PutFormAsync($"{TransactionRoute}/{id}", form));
+        updateStatus.Should().Be(HttpStatusCode.OK, updated);
+        await SettleAsync(fixture, clock);
+        await LockThroughAsync(api, card, id);
+
+        // Assert
+        await AssertLockedAsync(fixture, ledger, 1);
+    }
+
+    /// <summary>
+    ///     (EN) A bank, wallet, debit card or cash account locks although a row holds an AvailableLimit and a statement
+    ///     limit that differ.<br />
+    ///     (VI) Tài khoản ngân hàng, ví, thẻ ghi nợ hoặc tiền mặt khóa được dù dòng có AvailableLimit và số ngân hàng báo
+    ///     khác nhau.
+    /// </summary>
+    [Theory]
+    [InlineData("Bank")]
+    [InlineData("Wallet")]
+    [InlineData("DebitCard")]
+    [InlineData("Cash")]
+    public async Task LockTo_Should_Not_Check_The_Limits_Of_Another_Account_Type(string type)
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("lock-api-card-other");
+        var accountId = await CreateLimitAccountAsync(api, type, CreditLimit, "1000000");
+        var form = TransactionForm(accountId, Rows[0].Date, -10m);
+        form["AvailableLimit"] = "500000";
+        form["AvailableLimitBank"] = "400000";
+        var (createStatus, created) = await SendAsync(api.PostFormAsync(TransactionRoute, form));
+        createStatus.Should().Be(HttpStatusCode.OK, created);
+        var id = Json(created).GetProperty("id").GetGuid();
+        await SettleAsync(fixture, clock);
+
+        // Act
+        await LockThroughAsync(api, accountId, id);
+
+        // Assert
+        await AssertLockedAsync(fixture, new Ledger(accountId, [id]), 1);
+        (await ScalarAsync(fixture, "SELECT concat(available_limit, ' ', available_limit_bank) FROM transactions"))
+            .Should().Be("500000.00 400000.00");
     }
 
     // ------------------------------------------------------------------ unlock
@@ -1300,6 +1506,51 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
             .RunOnceAsync(CancellationToken.None);
     }
 
+    private static async Task<Guid> CreateLimitAccountAsync(BackendFinanceClient api, string type, string? creditLimit,
+        string initialBalance)
+    {
+        var form = new Dictionary<string, string>
+        {
+            ["Name"] = "Limit account", ["Type"] = type, ["Currency"] = "VND", ["InitialBalance"] = initialBalance,
+            ["InitDate"] = BackendFinanceClient.PastInitDate
+        };
+        if (creditLimit != null) form["CreditLimit"] = creditLimit;
+        using var response = await api.PostFormAsync(AccountRoute, form);
+        response.StatusCode.Should().Be(HttpStatusCode.OK, await response.Content.ReadAsStringAsync());
+        return await BackendFinanceClient.IdOf(response);
+    }
+
+    // The ledger of SeedAsync on a credit card, so its balances are the same.
+    private static async Task<Ledger> SeedCardAsync(Thm3PostgresFixture fixture, TestClock clock,
+        BackendFinanceClient api, string? creditLimit = CreditLimit)
+    {
+        var accountId = await CreateLimitAccountAsync(api, "CreditCard", creditLimit, "1000000");
+        var ids = new List<Guid>();
+        foreach (var (date, amount) in Rows)
+            ids.Add(await CreateTransactionAsync(api, accountId, date, amount));
+        await SettleAsync(fixture, clock);
+        return new Ledger(accountId, [..ids]);
+    }
+
+    // The available limit of a row of the card: CreditLimit plus its balance, as no row raises the limit.
+    private static decimal Available(int row) =>
+        decimal.Parse(CreditLimit, CultureInfo.InvariantCulture) + Balances[row];
+
+    private static async Task SetStatementLimitAsync(Thm3PostgresFixture fixture, Guid id, decimal amount) =>
+        (await fixture.ExecuteSqlAsync("UPDATE transactions SET available_limit_bank = @amount WHERE id = @id",
+            new NpgsqlParameter("amount", amount), IdParameter(id))).Should().Be(1);
+
+    // The message of a refusal in English and Vietnamese: the date is its only number.
+    private static void AssertDatedWithoutAmounts(string message, string date)
+    {
+        var languages = message.Split(" / ");
+        languages.Should().HaveCount(2);
+        languages.Should().OnlyContain(language => language.Contains(date));
+        message.Replace(date, string.Empty).Should().NotMatchRegex("[0-9]");
+        message.Should().NotBe(string.Format(CultureInfo.InvariantCulture,
+            CoreFinanceMessages.BalanceLockMismatchFormat, date));
+    }
+
     // Puts one condition on the ledger behind the back of the API; row 3 is the target of the lock.
     private static Task ApplyAsync(Thm3PostgresFixture fixture, Ledger ledger, string condition)
     {
@@ -1324,6 +1575,9 @@ public sealed class BalanceLockApiPostgresTests(ITestOutputHelper output)
             "statement-differs-middle" => SetRowAsync(fixture, ledger.Rows[2], differs),
             "statement-differs-target" => SetRowAsync(fixture, ledger.Rows[3], differs),
             "statement-differs-after-target" => SetRowAsync(fixture, ledger.Rows[4], differs),
+            "limit-differs-middle" => SetStatementLimitAsync(fixture, ledger.Rows[2], Available(2) - 50_000m),
+            "limit-differs-target" => SetStatementLimitAsync(fixture, ledger.Rows[3], Available(3) - 0.01m),
+            "limit-differs-after-target" => SetStatementLimitAsync(fixture, ledger.Rows[4], Available(4) - 50_000m),
             "statement-matches" => fixture.ExecuteSqlAsync(
                 "UPDATE transactions SET balance_bank = balance WHERE account_id = @id", IdParameter(ledger.Account)),
             _ => throw new ArgumentOutOfRangeException(nameof(condition), condition, null)

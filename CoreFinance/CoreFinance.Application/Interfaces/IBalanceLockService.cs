@@ -32,11 +32,13 @@ public interface IBalanceLockService
     ///     (EN) The version is missing.<br />(VI) Thiếu version.
     /// </exception>
     /// <exception cref="BalanceLockException">
-    ///     (EN) The target is before the marker or has changed, the recalculation of the region has failed, or a balance is
-    ///     pending, missing or different from the statement balance. A changed target is refused before any flag is
-    ///     written.<br />
-    ///     (VI) Đích đứng trước mốc hoặc đã đổi, việc tính lại đoạn cần khóa đã lỗi, hoặc số dư đang chờ tính, trống hoặc
-    ///     lệch số sao kê. Đích đã đổi bị từ chối trước khi ghi cờ.
+    ///     (EN) The target is before the marker or has changed, the recalculation of the region has failed, a balance is
+    ///     pending, missing or different from the statement balance, or, on a credit card, an available limit differs from
+    ///     the one the bank reported (checked after the balances; a row without one of the two numbers is skipped). A
+    ///     changed target is refused before any flag is written.<br />
+    ///     (VI) Đích đứng trước mốc hoặc đã đổi, việc tính lại đoạn cần khóa đã lỗi, số dư đang chờ tính, trống hoặc lệch
+    ///     số sao kê, hoặc với thẻ tín dụng, số khả dụng lệch số ngân hàng báo (kiểm sau số dư; dòng thiếu một trong hai
+    ///     số được bỏ qua). Đích đã đổi bị từ chối trước khi ghi cờ.
     /// </exception>
     /// <exception cref="ResourceLockTimeoutException">
     ///     (EN) The account is busy.<br />(VI) Account đang bận.

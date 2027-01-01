@@ -40,8 +40,8 @@ public class BalanceLockService(
                 CoreFinanceMessages.BalanceLockTargetChanged);
 
         await accountBalances.SetLockedRowsAsync(accountId, transactionId, cancellationToken);
-        // Balances are checked after the flags: from here on no other write changes the amounts that are checked.
-        await EnsureReconciledAsync(accountId, target.TransactionDate, cancellationToken);
+        // Balances and limits are checked after the flags: from here on no other write changes the checked amounts.
+        await EnsureReconciledAsync(account, target.TransactionDate, cancellationToken);
         await accountBalances.SetLockMarkerAsync(accountId, transactionId, cancellationToken);
         await transaction.CommitAsync(cancellationToken);
     }
@@ -74,8 +74,9 @@ public class BalanceLockService(
         await accountBalances.HoldTransactionAsync(accountId, transactionId, cancellationToken) ?? throw NotFound();
 
     // The rows locked before passed these checks then and cannot have changed since, so all locked rows are read.
-    private async Task EnsureReconciledAsync(Guid accountId, DateTime targetDate, CancellationToken cancellationToken)
+    private async Task EnsureReconciledAsync(Account account, DateTime targetDate, CancellationToken cancellationToken)
     {
+        var accountId = account.Id;
         var locked = unitOfWork.Repository<Transaction, Guid>().GetNoTrackingEntities()
             .Where(row => row.AccountId == accountId && row.IsBalanceLocked);
 
@@ -106,6 +107,17 @@ public class BalanceLockService(
         if (mismatch is { } mismatchDate)
             throw new BalanceLockException(CoreFinanceErrorCodes.BalanceLockMismatch,
                 Dated(CoreFinanceMessages.BalanceLockMismatchFormat, mismatchDate));
+
+        // AvailableLimit of another account type is what the client sent, so it is not reconciled.
+        if (account.Type != AccountType.CreditCard) return;
+        // A row that lacks one of the two numbers is not compared.
+        var limitMismatch = await locked
+            .Where(row => row.AvailableLimitBank != null && row.AvailableLimit != null &&
+                          row.AvailableLimitBank != row.AvailableLimit)
+            .MinAsync(row => (DateTime?)row.TransactionDate, cancellationToken);
+        if (limitMismatch is { } limitDate)
+            throw new BalanceLockException(CoreFinanceErrorCodes.AvailableLimitLockMismatch,
+                Dated(CoreFinanceMessages.AvailableLimitLockMismatchFormat, limitDate));
     }
 
     // The message names the UTC+7 business day and no amount.

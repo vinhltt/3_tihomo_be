@@ -20,10 +20,16 @@ public class AutoMapperProfile : Profile
     /// </summary>
     public AutoMapperProfile()
     {
-        // A new account has no transactions, so its current balance is the initial one.
+        // A new account has no transactions, so its current balance is the initial one. The system owns AvailableLimit of
+        // a credit card: the limit plus that balance, empty without a limit, whatever the request sends.
         CreateMap<Account, AccountCreateRequest>().ReverseMap()
-            .ForMember(dest => dest.CurrentBalance, opt => opt.MapFrom(src => src.InitialBalance));
-        CreateMap<Account, AccountUpdateRequest>().ReverseMap();
+            .ForMember(dest => dest.CurrentBalance, opt => opt.MapFrom(src => src.InitialBalance))
+            .ForMember(dest => dest.AvailableLimit, opt => opt.MapFrom(src => src.Type == AccountType.CreditCard
+                ? src.CreditLimit + src.InitialBalance
+                : src.AvailableLimit));
+        // An omitted CreditLimit keeps the stored one.
+        CreateMap<Account, AccountUpdateRequest>().ReverseMap()
+            .ForMember(dest => dest.CreditLimit, opt => opt.Condition(src => src.CreditLimit.HasValue));
         CreateMap<Account, AccountViewModel>().ReverseMap();
         // The date and balance come from the marker transaction, which the account service reads.
         CreateMap<Account, AccountDetailViewModel>()
@@ -32,13 +38,16 @@ public class AutoMapperProfile : Profile
         CreateMap<Account, AccountSelectionViewModel>().ReverseMap();
         // Only the system writes Balance: no write request carries it, so these maps leave it untouched.
         CreateMap<Transaction, TransactionCreateRequest>().ReverseMap();
-        // The owner comes from the stored row, never from the update form. An omitted No, BalanceManual or BalanceBank
-        // keeps the stored one.
+        // The owner comes from the stored row, never from the update form. An omitted No, BalanceManual, BalanceBank,
+        // AvailableLimitManual or AvailableLimitBank keeps the stored one.
         CreateMap<Transaction, TransactionUpdateRequest>().ReverseMap()
             .ForMember(dest => dest.UserId, opt => opt.Ignore())
             .ForMember(dest => dest.No, opt => opt.Condition(src => src.No.HasValue))
             .ForMember(dest => dest.BalanceManual, opt => opt.Condition(src => src.BalanceManual.HasValue))
-            .ForMember(dest => dest.BalanceBank, opt => opt.Condition(src => src.BalanceBank.HasValue));
+            .ForMember(dest => dest.BalanceBank, opt => opt.Condition(src => src.BalanceBank.HasValue))
+            .ForMember(dest => dest.AvailableLimitManual,
+                opt => opt.Condition(src => src.AvailableLimitManual.HasValue))
+            .ForMember(dest => dest.AvailableLimitBank, opt => opt.Condition(src => src.AvailableLimitBank.HasValue));
         // Debt flags are null for ordinary rows so their payload omits them; JSON drops only null.
         CreateMap<Transaction, TransactionViewModel>()
             .ForMember(dest => dest.DebtLinkPermanent,

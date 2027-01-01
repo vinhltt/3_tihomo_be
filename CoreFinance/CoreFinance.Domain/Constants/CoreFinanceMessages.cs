@@ -602,6 +602,13 @@ public static class CoreFinanceMessages
     /// </summary>
     public const string BalanceLockMismatchFormat = "The statement balance of a transaction dated {0} differs from the calculated balance; fix it before locking / Giao dịch ngày {0} có số dư sao kê lệch số dư; hãy sửa trước khi khóa";
     /// <summary>
+    ///     (EN) On a credit card, an available limit the bank reported differs from the calculated one in the region to
+    ///     lock; the placeholder is the date of the first such transaction, as yyyy-MM-dd.<br />
+    ///     (VI) Với thẻ tín dụng, số khả dụng ngân hàng báo lệch số tính được trong đoạn cần khóa; chỗ trống là ngày của
+    ///     giao dịch lệch đầu tiên, dạng yyyy-MM-dd.
+    /// </summary>
+    public const string AvailableLimitLockMismatchFormat = "The available limit the bank reported for a transaction dated {0} differs from the calculated limit; fix it before locking / Giao dịch ngày {0} có hạn mức khả dụng ngân hàng báo lệch số tính được; hãy sửa trước khi khóa";
+    /// <summary>
     ///     (EN) The recalculation of the region to lock is pending.<br />
     ///     (VI) Đoạn cần khóa đang chờ tính lại.
     /// </summary>

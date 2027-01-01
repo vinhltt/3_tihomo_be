@@ -4,6 +4,7 @@ using System.Globalization;
 using System.Net;
 using System.Text.Json;
 using CoreFinance.Api.BackgroundServices;
+using CoreFinance.Application.Configuration;
 using CoreFinance.Application.Interfaces;
 using Npgsql;
 
@@ -431,6 +432,510 @@ public sealed class BalanceRecalculationPostgresTests(ITestOutputHelper output)
         // Assert
         (await BalancesAsync(fixture, id)).Should().Equal(999_990m);
         (await StateAsync(fixture, accountId)).Status.Should().Be(BalanceRecalculationStatus.UpToDate);
+    }
+
+    // ------------------------------------------------------------------ available limit of a credit card
+
+    /// <summary>
+    ///     (EN) With CreditLimit 50,000,000 and InitialBalance -2,000,000, an expense of 500,000, a row that raises the
+    ///     limit by 10,000,000 and a payment of 2,500,000 give 47,500,000, 57,500,000 and 60,000,000, the last one also on
+    ///     the account. With the expense changed to 700,000 the next run lowers all of them by 200,000.<br />
+    ///     (VI) Với CreditLimit 50.000.000 và InitialBalance -2.000.000, khoản chi 500.000, dòng tăng hạn mức 10.000.000 và
+    ///     khoản trả 2.500.000 cho 47.500.000, 57.500.000 và 60.000.000, số cuối cũng nằm ở account. Sửa khoản chi thành
+    ///     700.000 thì lượt sau giảm tất cả 200.000.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Write_The_Available_Limit_Of_Every_Row_And_Of_The_Card()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card");
+        var card = await CreateCardAsync(api, "50000000", "-2000000");
+        var expense = await CreateTransactionAsync(api, card, Day1, -500_000m);
+        var raise = await CreateTransactionAsync(api, card, Day2, 0m, increase: 10_000_000m);
+        var payment = await CreateTransactionAsync(api, card, Day3, 2_500_000m);
+
+        // Act
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await LimitsAsync(fixture, expense, raise, payment)).Should().Equal(47_500_000m, 57_500_000m, 60_000_000m);
+        (await BalancesAsync(fixture, expense, raise, payment)).Should().Equal(-2_500_000m, -2_500_000m, 0m);
+        (await AccountLimitAsync(fixture, card)).Should().Be(60_000_000m);
+        (await CurrentBalanceAsync(fixture, card)).Should().Be(0m);
+
+        // Act
+        await PutTransactionAsync(api, expense, TransactionForm(card, Day1, expense, -700_000m));
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await LimitsAsync(fixture, expense, raise, payment)).Should().Equal(47_300_000m, 57_300_000m, 59_800_000m);
+        (await AccountLimitAsync(fixture, card)).Should().Be(59_800_000m);
+    }
+
+    /// <summary>
+    ///     (EN) An increase of the credit limit counts from its row on, on a row without income or expense too, and a
+    ///     negative one lowers the limit, below zero included.<br />
+    ///     (VI) Tăng hạn mức được tính từ dòng của nó trở đi, kể cả dòng không có thu chi, và số âm làm giảm hạn mức, kể cả
+    ///     xuống dưới 0.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Apply_Every_Increase_Of_The_Credit_Limit_From_Its_Row_On()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-increase");
+        var card = await CreateCardAsync(api, "1000000", "0");
+        var spend = await CreateTransactionAsync(api, card, Day1, -100_000m);
+        var raise = await CreateTransactionAsync(api, card, Day2, 0m, increase: 500_000m);
+        var lower = await CreateTransactionAsync(api, card, Day2.AddHours(1), -50_000m, increase: -300_000m);
+        var cut = await CreateTransactionAsync(api, card, Day3, 0m, increase: -2_000_000m);
+
+        // Act
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await LimitsAsync(fixture, spend, raise, lower, cut))
+            .Should().Equal(900_000m, 1_400_000m, 1_050_000m, -950_000m);
+        (await BalancesAsync(fixture, spend, raise, lower, cut))
+            .Should().Equal(-100_000m, -100_000m, -150_000m, -150_000m);
+        (await AccountLimitAsync(fixture, card)).Should().Be(-950_000m);
+    }
+
+    /// <summary>
+    ///     (EN) Spending over the limit gives a negative available limit, and paying more than the debt gives one above the
+    ///     credit limit.<br />
+    ///     (VI) Chi vượt hạn mức cho số khả dụng âm, trả dư nợ cho số khả dụng lớn hơn hạn mức.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Store_A_Limit_Below_Zero_And_One_Above_The_Credit_Limit()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-over");
+        var card = await CreateCardAsync(api, "1000000", "0");
+        var overspend = await CreateTransactionAsync(api, card, Day1, -1_500_000m);
+        var overpay = await CreateTransactionAsync(api, card, Day2, 2_000_000m);
+
+        // Act
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await LimitsAsync(fixture, overspend, overpay)).Should().Equal(-500_000m, 1_500_000m);
+        (await AccountLimitAsync(fixture, card)).Should().Be(1_500_000m);
+    }
+
+    /// <summary>
+    ///     (EN) A card without transactions, one that never had any or whose last one was deleted, gets CreditLimit plus
+    ///     InitialBalance.<br />
+    ///     (VI) Thẻ không có giao dịch, chưa từng có hoặc vừa xóa dòng cuối, nhận CreditLimit cộng InitialBalance.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task Run_Should_Give_A_Card_Without_Transactions_CreditLimit_Plus_InitialBalance(bool hadRow)
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-empty");
+        var card = await CreateCardAsync(api, "5000000", "-1000000");
+        Guid? row = null;
+        if (hadRow)
+        {
+            row = await CreateTransactionAsync(api, card, Day1, -10m, increase: 100_000m);
+            await RunDueAsync(fixture, clock);
+            (await AccountLimitAsync(fixture, card)).Should().Be(4_099_990m);
+        }
+
+        // Act
+        if (row is { } id) await OkAsync(api.DeleteAsync($"{TransactionRoute}/{id}"));
+        else await PutCardAsync(api, card, "8000000", "-1000000");
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await AccountLimitAsync(fixture, card)).Should().Be(hadRow ? 4_000_000m : 7_000_000m);
+        (await StateAsync(fixture, card)).Status.Should().Be(BalanceRecalculationStatus.UpToDate);
+    }
+
+    /// <summary>
+    ///     (EN) A card without CreditLimit keeps its balances calculated, and an available limit stored before is emptied
+    ///     on the account and on every row, also on a row whose balance is already right.<br />
+    ///     (VI) Thẻ chưa có CreditLimit vẫn được tính số dư, và số khả dụng lưu trước đó bị để trống ở account và mọi dòng,
+    ///     kể cả dòng đã đúng số dư.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Empty_The_Limits_Of_A_Card_Without_CreditLimit()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-no-limit");
+        var card = await CreateCardAsync(api, null, "-2000000");
+        var balanced = await CreateTransactionAsync(api, card, Day1, -10m, increase: 1_000_000m);
+        var open = await CreateTransactionAsync(api, card, Day2, -20m);
+        await StoreLimitsAsync(fixture, card, 777m);
+        await fixture.ExecuteSqlAsync("UPDATE transactions SET balance = -2000010 WHERE id = @id",
+            new NpgsqlParameter("id", balanced));
+
+        // Act
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await LimitsAsync(fixture, balanced, open)).Should().Equal((decimal?)null, null);
+        (await AccountLimitAsync(fixture, card)).Should().BeNull();
+        (await BalancesAsync(fixture, balanced, open)).Should().Equal(-2_000_010m, -2_000_030m);
+    }
+
+    /// <summary>
+    ///     (EN) A row is written when its available limit is wrong or empty although its balance is right, and when its
+    ///     balance is wrong although its limit is right; a row with both right is not rewritten.<br />
+    ///     (VI) Dòng được ghi khi số khả dụng sai hoặc trống dù số dư đúng, và khi số dư sai dù số khả dụng đúng; dòng đúng
+    ///     cả hai không bị ghi lại.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Write_A_Row_Whose_Balance_Or_Available_Limit_Differs()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-differs");
+        var card = await CreateCardAsync(api, "1000000", "0");
+
+        Transaction Stored(DateTime date, decimal amount, decimal balance, decimal? limit)
+        {
+            var row = Row(api.UserId, card, date, amount);
+            row.Balance = balance;
+            row.AvailableLimit = limit;
+            return row;
+        }
+
+        var wrongLimit = Stored(Day1, -100m, -100m, 1m);
+        var emptyLimit = Stored(Day2, -200m, -300m, null);
+        var wrongBalance = Stored(Day2.AddHours(1), -300m, 1m, 999_400m);
+        var right = Stored(Day3, -400m, -1_000m, 999_000m);
+        await SaveAsync(fixture, wrongLimit, emptyLimit, wrongBalance, right);
+        await MarkDueAsync(fixture, clock, api.UserId, card);
+        var version = await RowVersionAsync(fixture, right.Id);
+
+        // Act
+        await RunWorkerOnceAsync(fixture);
+
+        // Assert
+        (await LimitsAsync(fixture, wrongLimit.Id, emptyLimit.Id, wrongBalance.Id, right.Id))
+            .Should().Equal(999_900m, 999_700m, 999_400m, 999_000m);
+        (await BalancesAsync(fixture, wrongLimit.Id, emptyLimit.Id, wrongBalance.Id, right.Id))
+            .Should().Equal(-100m, -300m, -600m, -1_000m);
+        (await RowVersionAsync(fixture, right.Id)).Should().Be(version, "equal numbers are not rewritten");
+    }
+
+    /// <summary>
+    ///     (EN) On a bank, wallet, debit card or cash account with a CreditLimit and increases, a run writes the balances
+    ///     only: the available limits of the account and of its rows stay, and a row with a right balance is not
+    ///     rewritten.<br />
+    ///     (VI) Với tài khoản ngân hàng, ví, thẻ ghi nợ hoặc tiền mặt có CreditLimit và tăng hạn mức, lượt tính chỉ ghi số
+    ///     dư: số khả dụng của account và các dòng giữ nguyên, dòng đã đúng số dư không bị ghi lại.
+    /// </summary>
+    [Theory]
+    [InlineData("Bank")]
+    [InlineData("Wallet")]
+    [InlineData("DebitCard")]
+    [InlineData("Cash")]
+    public async Task Run_Should_Never_Write_The_Available_Limit_Of_Another_Account_Type(string type)
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-other-type");
+        var form = AccountForm(type, "5000000", "1000000");
+        form["AvailableLimit"] = "777";
+        var accountId = (await OkAsync(api.PostFormAsync(AccountRoute, form))).GetProperty("id").GetGuid();
+        var sentForm = TransactionForm(accountId, Day1, amount: -10m, increase: 1_000m);
+        sentForm["AvailableLimit"] = "123";
+        var sent = (await OkAsync(api.PostFormAsync(TransactionRoute, sentForm))).GetProperty("id").GetGuid();
+        var empty = await CreateTransactionAsync(api, accountId, Day2, -20m);
+        await fixture.ExecuteSqlAsync("UPDATE transactions SET balance = 999990 WHERE id = @id",
+            new NpgsqlParameter("id", sent));
+        var version = await RowVersionAsync(fixture, sent);
+
+        // Act
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await BalancesAsync(fixture, sent, empty)).Should().Equal(999_990m, 999_970m);
+        (await LimitsAsync(fixture, sent, empty)).Should().Equal(123m, null);
+        (await AccountLimitAsync(fixture, accountId)).Should().Be(777m);
+        (await RowVersionAsync(fixture, sent)).Should().Be(version);
+    }
+
+    /// <summary>
+    ///     (EN) The increases of a soft deleted row and of a row of another owner on the card are not counted, and their
+    ///     available limits are not written.<br />
+    ///     (VI) Tăng hạn mức của dòng đã xóa mềm và của dòng owner khác trên thẻ không được tính, và số khả dụng của chúng
+    ///     không bị ghi.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Neither_Count_Nor_Write_The_Limits_Of_Deleted_And_Foreign_Rows()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-excluded");
+        var card = await CreateCardAsync(api, "10000000", "0");
+        var first = Row(api.UserId, card, Day1, -100m);
+        var deleted = Row(api.UserId, card, Day2, -30m);
+        deleted.IsDeleted = "20260310090000";
+        deleted.IncreaseCreditLimit = 700_000m;
+        deleted.AvailableLimit = 777m;
+        var foreign = Row(Guid.NewGuid(), card, Day2, 5_000m);
+        foreign.IncreaseCreditLimit = 5_000_000m;
+        foreign.AvailableLimit = 888m;
+        var last = Row(api.UserId, card, Day3, -7m);
+        await SaveAsync(fixture, first, deleted, foreign, last);
+        await MarkDueAsync(fixture, clock, api.UserId, card);
+
+        // Act
+        await RunWorkerOnceAsync(fixture);
+
+        // Assert
+        (await LimitsAsync(fixture, first.Id, deleted.Id, foreign.Id, last.Id))
+            .Should().Equal(9_999_900m, 777m, 888m, 9_999_893m);
+        (await AccountLimitAsync(fixture, card)).Should().Be(9_999_893m);
+    }
+
+    /// <summary>
+    ///     (EN) From a marked date on the limits are written and add every increase from the first row; a row before the
+    ///     position keeps its wrong numbers, and the account counts every increase.<br />
+    ///     (VI) Từ ngày được đánh dấu, số khả dụng được ghi và cộng mọi tăng hạn mức từ dòng đầu; dòng trước vị trí giữ số
+    ///     sai, còn account tính đủ mọi tăng hạn mức.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Write_Limits_From_The_Marked_Position_While_Adding_Every_Increase()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-position");
+        var card = await CreateCardAsync(api, "1000000", "0");
+        var before = Row(api.UserId, card, Day1, -100m);
+        before.IncreaseCreditLimit = 50_000m;
+        before.Balance = 1m;
+        before.AvailableLimit = 1m;
+        var atPosition = Row(api.UserId, card, Day2, -30m);
+        atPosition.Balance = -130m;
+        atPosition.AvailableLimit = 2m;
+        var after = Row(api.UserId, card, Day3, -7m);
+        after.IncreaseCreditLimit = 3_000m;
+        await SaveAsync(fixture, before, atPosition, after);
+        await MarkDueAsync(fixture, clock, api.UserId, card, from: Day2);
+
+        // Act
+        await RunWorkerOnceAsync(fixture);
+
+        // Assert
+        (await LimitsAsync(fixture, before.Id, atPosition.Id, after.Id)).Should().Equal(1m, 1_049_870m, 1_052_863m);
+        (await BalancesAsync(fixture, before.Id, atPosition.Id, after.Id)).Should().Equal(1m, -130m, -137m);
+        (await AccountLimitAsync(fixture, card)).Should().Be(1_052_863m);
+    }
+
+    /// <summary>
+    ///     (EN) Increases of rows of the same time are added by No, then by Id, and rows without a No go last, as the
+    ///     balances are.<br />
+    ///     (VI) Tăng hạn mức của các dòng cùng thời điểm được cộng theo No rồi Id, dòng không có No xếp cuối, như số dư.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Add_Increases_Of_The_Same_Time_By_No_Then_Id_With_A_Missing_No_Last()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-ties");
+        var card = await CreateCardAsync(api, "10000000", "0");
+
+        Transaction Tie(decimal amount, decimal? increase, double? no, string id)
+        {
+            var row = Row(api.UserId, card, Day2, amount, no, Guid.Parse(id));
+            row.IncreaseCreditLimit = increase;
+            return row;
+        }
+
+        var firstId = Tie(-200m, 3_000m, 1, "00000000-0000-0000-0000-000000000009");
+        var lastId = Tie(0m, 40_000m, 1, "ffffffff-0000-0000-0000-000000000001");
+        var secondNo = Tie(-500_000m, null, 2, "00000000-0000-0000-0000-000000000001");
+        var noNoFirstId = Tie(0m, -6_000_000m, null, "00000000-0000-0000-0000-000000000002");
+        var noNoLastId = Tie(7m, 70m, null, "eeeeeeee-0000-0000-0000-000000000000");
+        // One save per row, last position first: the stored order must not decide the result.
+        foreach (var row in new[] { noNoLastId, noNoFirstId, secondNo, lastId, firstId })
+            await SaveAsync(fixture, row);
+        await MarkDueAsync(fixture, clock, api.UserId, card);
+
+        // Act
+        await RunWorkerOnceAsync(fixture);
+
+        // Assert
+        (await LimitsAsync(fixture, firstId.Id, lastId.Id, secondNo.Id, noNoFirstId.Id, noNoLastId.Id))
+            .Should().Equal(10_002_800m, 10_042_800m, 9_542_800m, 3_542_800m, 3_542_877m);
+        (await AccountLimitAsync(fixture, card)).Should().Be(3_542_877m);
+    }
+
+    // ------------------------------------------------------------------ available limit and the lock
+
+    /// <summary>
+    ///     (EN) A run writes no locked row of a card, whatever numbers the row holds and with the lock triggers off, while
+    ///     the rows after the marker and the account count the locked rows.<br />
+    ///     (VI) Lượt tính không ghi dòng khóa nào của thẻ, dù dòng giữ số gì và đã tắt trigger khóa, còn dòng sau mốc và
+    ///     account vẫn tính cả dòng khóa.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Not_Write_Locked_Rows_Of_A_Card()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-locked");
+        var card = await CreateCardAsync(api, "10000000", "0");
+        var first = await CreateTransactionAsync(api, card, Day1, -100m, increase: 1_000m);
+        var marker = await CreateTransactionAsync(api, card, Day2, -200m);
+        var after = await CreateTransactionAsync(api, card, Day3, -300m);
+        await RunDueAsync(fixture, clock);
+        await LockToAsync(api, card, marker);
+        await BalanceLockWritePathPostgresTests.DisableLockTriggersAsync(fixture);
+        await StoreLimitsAsync(fixture, card, 5m);
+        await fixture.ExecuteSqlAsync("UPDATE transactions SET available_limit = NULL WHERE id = @id",
+            new NpgsqlParameter("id", marker));
+        await MarkAgainAsync(fixture, clock, card);
+        var versions = (await RowVersionAsync(fixture, first), await RowVersionAsync(fixture, marker));
+
+        // Act
+        await RunWorkerOnceAsync(fixture);
+
+        // Assert
+        (await LimitsAsync(fixture, first, marker, after)).Should().Equal(5m, null, 10_000_400m);
+        (await RowVersionAsync(fixture, first), await RowVersionAsync(fixture, marker)).Should().Be(versions);
+        (await AccountLimitAsync(fixture, card)).Should().Be(10_000_400m);
+        (await StateAsync(fixture, card)).Status.Should().Be(BalanceRecalculationStatus.UpToDate);
+    }
+
+    /// <summary>
+    ///     (EN) The first CreditLimit entered while rows are locked leaves the locked rows without a limit; the rows after
+    ///     the marker and the account get it, with the increases of the locked rows.<br />
+    ///     (VI) Nhập CreditLimit lần đầu khi còn dòng khóa thì dòng khóa vẫn không có số khả dụng; dòng sau mốc và account
+    ///     nhận số đúng, gồm cả tăng hạn mức của dòng khóa.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Compute_Unlocked_Rows_After_The_First_CreditLimit_Of_A_Locked_Card()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        using var api = await fixture.LoginAsync("recalc-card-first-limit");
+        var card = await CreateCardAsync(api, null, "-2000000");
+        var first = await CreateTransactionAsync(api, card, Day1, -100_000m, increase: 1_000_000m);
+        var marker = await CreateTransactionAsync(api, card, Day2, -200_000m);
+        var after = await CreateTransactionAsync(api, card, Day3, -300_000m);
+        await RunDueAsync(fixture, clock);
+        await LockToAsync(api, card, marker);
+        var versions = (await RowVersionAsync(fixture, first), await RowVersionAsync(fixture, marker));
+
+        // Act
+        await PutCardAsync(api, card, "10000000", "-2000000");
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await LimitsAsync(fixture, first, marker, after)).Should().Equal(null, null, 8_400_000m);
+        (await RowVersionAsync(fixture, first), await RowVersionAsync(fixture, marker)).Should().Be(versions);
+        (await AccountLimitAsync(fixture, card)).Should().Be(8_400_000m);
+        (await StateAsync(fixture, card)).Status.Should().Be(BalanceRecalculationStatus.UpToDate);
+    }
+
+    /// <summary>
+    ///     (EN) Rows locked before the first CreditLimit keep no limit after unlock, also when the job runs, until the user
+    ///     requests a recalculation from the first row; then they get 8,900,000 and 8,700,000, and the row after them and
+    ///     the account 8,400,000. A statement limit that differs on the first row then refuses the lock with 409
+    ///     available_limit_lock_mismatch and locks no row; the equal number locks.<br />
+    ///     (VI) Dòng bị khóa trước khi có CreditLimit lần đầu vẫn không có số khả dụng sau khi mở khóa, kể cả khi job chạy,
+    ///     cho tới khi user yêu cầu tính lại từ dòng đầu; khi đó chúng nhận 8.900.000 và 8.700.000, dòng sau và account nhận
+    ///     8.400.000. Sau đó số ngân hàng báo lệch ở dòng đầu làm việc khóa bị từ chối 409 available_limit_lock_mismatch và
+    ///     không dòng nào bị khóa; số khớp thì khóa được.
+    /// </summary>
+    [Fact]
+    public async Task Run_Should_Compute_Formerly_Locked_Rows_Only_After_Unlock_And_A_Recalculation_Request()
+    {
+        // Arrange
+        var clock = new TestClock();
+        await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
+        // The host of the fixture has recalculation off and refuses the request. This one has it on and no job, so only
+        // RunDueAsync calculates.
+        var host = fixture.Factory.WithWebHostBuilder(builder => builder.ConfigureServices(services =>
+        {
+            services.PostConfigure<BalanceRecalculationSettings>(settings => settings.Enabled = true);
+            services.Remove(services.Single(service =>
+                service.ImplementationType == typeof(BalanceRecalculationWorker)));
+        }));
+        using var api = BackendFinanceClient.Authenticate(host.CreateClient(new WebApplicationFactoryClientOptions
+        {
+            BaseAddress = new Uri("https://localhost"), AllowAutoRedirect = false
+        }), await fixture.LoginTokenAsync("recalc-card-unlocked"));
+        var card = await CreateCardAsync(api, null, "-2000000");
+        var first = await CreateTransactionAsync(api, card, Day1, -100_000m, increase: 1_000_000m);
+        var marker = await CreateTransactionAsync(api, card, Day2, -200_000m);
+        var after = await CreateTransactionAsync(api, card, Day3, -300_000m);
+        await RunDueAsync(fixture, clock);
+        await LockToAsync(api, card, marker);
+        await PutCardAsync(api, card, "10000000", "-2000000");
+        await RunDueAsync(fixture, clock);
+        (await LimitsAsync(fixture, first, marker, after)).Should().Equal(null, null, 8_400_000m);
+
+        // Act: unlock all rows, then let the job run without a request
+        await OkAsync(api.PostFormAsync($"{AccountRoute}/{card}/unlock-balance", new Dictionary<string, string>()));
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await LockedRowsAsync(fixture, card)).Should().BeEmpty();
+        (await LimitsAsync(fixture, first, marker, after)).Should().Equal(null, null, 8_400_000m);
+
+        // Act: the user requests the recalculation from the first row
+        using (var requested = await api.PostFormAsync($"{AccountRoute}/{card}/recalculate-balance/{first}",
+                   new Dictionary<string, string>()))
+            requested.StatusCode.Should().Be(HttpStatusCode.Accepted, await requested.Content.ReadAsStringAsync());
+        await RunDueAsync(fixture, clock);
+
+        // Assert
+        (await LimitsAsync(fixture, first, marker, after)).Should().Equal(8_900_000m, 8_700_000m, 8_400_000m);
+        (await BalancesAsync(fixture, first, marker, after)).Should().Equal(-2_100_000m, -2_300_000m, -2_600_000m);
+        (await AccountLimitAsync(fixture, card)).Should().Be(8_400_000m);
+        (await CurrentBalanceAsync(fixture, card)).Should().Be(-2_600_000m);
+        (await StateAsync(fixture, card)).Status.Should().Be(BalanceRecalculationStatus.UpToDate);
+
+        // Arrange: a PUT without IncreaseCreditLimit would clear it, so the form sends it again
+        var form = TransactionForm(card, Day1, first, -100_000m, increase: 1_000_000m);
+        form["AvailableLimitBank"] = "8950000";
+        await PutTransactionAsync(api, first, form);
+        await RunDueAsync(fixture, clock);
+        var version = (await OkAsync(api.GetAsync($"{TransactionRoute}/{marker}"))).GetProperty("version").GetString()!;
+
+        // Act
+        using var refused = await api.PostFormAsync($"{AccountRoute}/{card}/lock-balance/{marker}",
+            new Dictionary<string, string> { ["version"] = version });
+
+        // Assert
+        var body = await refused.Content.ReadAsStringAsync();
+        refused.StatusCode.Should().Be(HttpStatusCode.Conflict, body);
+        using var error = JsonDocument.Parse(body);
+        error.RootElement.GetProperty("code").GetString().Should().Be("available_limit_lock_mismatch");
+        (await LockedRowsAsync(fixture, card)).Should().BeEmpty();
+
+        // Act
+        form["AvailableLimitBank"] = "8900000";
+        await PutTransactionAsync(api, first, form);
+        await RunDueAsync(fixture, clock);
+        await LockToAsync(api, card, marker);
+
+        // Assert
+        (await LockedRowsAsync(fixture, card)).Should().BeEquivalentTo([first, marker]);
     }
 
     // ------------------------------------------------------------------ when a mark is run
@@ -939,26 +1444,44 @@ public sealed class BalanceRecalculationPostgresTests(ITestOutputHelper output)
     // ------------------------------------------------------------------ size
 
     /// <summary>
-    ///     (EN) An account of 10,000 transactions is calculated correctly and its lock is held for less than one second; the
-    ///     time of the run and of the lock are written to the test output.<br />
-    ///     (VI) Account 10.000 giao dịch được tính đúng và khóa được giữ dưới một giây; thời gian của lượt tính và của khóa
-    ///     được ghi ra output của test.
+    ///     (EN) An account of 10,000 transactions, a bank account or a credit card with a CreditLimit and increases, is
+    ///     calculated correctly and its lock is held for less than one second, when the run writes every row: with no
+    ///     number stored, and with only the available limits of the card missing. The time of the run and of the lock are
+    ///     written to the test output.<br />
+    ///     (VI) Account 10.000 giao dịch, tài khoản ngân hàng hoặc thẻ tín dụng có CreditLimit và tăng hạn mức, được tính
+    ///     đúng và khóa được giữ dưới một giây khi lượt tính ghi mọi dòng: chưa lưu số nào, và chỉ thiếu số khả dụng của
+    ///     thẻ. Thời gian của lượt tính và của khóa được ghi ra output của test.
     /// </summary>
-    [Fact]
-    public async Task Run_Should_Calculate_10000_Transactions_With_The_Lock_Held_Under_One_Second()
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task Run_Should_Calculate_10000_Transactions_With_The_Lock_Held_Under_One_Second(bool isCard,
+        bool balancesStored)
     {
         // Arrange
         var clock = new TestClock();
         await using var fixture = await Thm3PostgresFixture.CreateAsync(timeProvider: clock);
         using var api = await fixture.LoginAsync("recalc-size");
-        var accountId = await api.CreateAccountAsync("Large account");
+        var accountId = isCard
+            ? await CreateCardAsync(api, "50000000", "1000000")
+            : await api.CreateAccountAsync("Large account");
         var rows = Enumerable.Range(1, 10_000)
             .Select(number => Row(api.UserId, accountId, Day1.AddMinutes(number), number % 2 == 0 ? number : -1m))
             .ToArray();
-        await SaveAsync(fixture, rows);
-        await MarkDueAsync(fixture, clock, api.UserId, accountId);
         var running = 1_000_000m;
         var expected = rows.Select(row => (decimal?)(running += row.RevenueAmount - row.SpentAmount)).ToArray();
+        var increases = 0m;
+        var expectedLimits = rows.Select((row, index) =>
+        {
+            if (balancesStored) row.Balance = expected[index];
+            if (!isCard) return null;
+            if (index % 100 == 0) row.IncreaseCreditLimit = 1_000m;
+            increases += row.IncreaseCreditLimit ?? 0m;
+            return 50_000_000m + increases + expected[index];
+        }).ToArray();
+        await SaveAsync(fixture, rows);
+        await MarkDueAsync(fixture, clock, api.UserId, accountId);
         // Only the run takes an advisory lock in this database, so the lock is seen exactly while the run holds it.
         await using var observer = await fixture.OpenConnectionAsync();
         await using var isLocked = new NpgsqlCommand(
@@ -987,13 +1510,16 @@ public sealed class BalanceRecalculationPostgresTests(ITestOutputHelper output)
         // Assert
         lockSeen.Should().NotBeNull("the run holds the account lock");
         var held = lockLast - lockSeen!.Value;
-        output.WriteLine($"10,000 transactions: run {elapsed.TotalMilliseconds:F0} ms, " +
+        output.WriteLine($"10,000 transactions (card: {isCard}, balances stored: {balancesStored}): " +
+                         $"run {elapsed.TotalMilliseconds:F0} ms, " +
                          $"account lock held about {held.TotalMilliseconds:F0} ms");
         var stored = await fixture.ReadAsync(database => database.Transactions.AsNoTracking()
             .Where(row => row.AccountId == accountId).OrderBy(row => row.TransactionDate)
-            .Select(row => row.Balance).ToListAsync());
-        stored.Should().Equal(expected);
+            .Select(row => new { row.Balance, row.AvailableLimit }).ToListAsync());
+        stored.Select(row => row.Balance).Should().Equal(expected);
+        stored.Select(row => row.AvailableLimit).Should().Equal(expectedLimits);
         (await CurrentBalanceAsync(fixture, accountId)).Should().Be(expected[^1]);
+        (await AccountLimitAsync(fixture, accountId)).Should().Be(expectedLimits[^1]);
         held.Should().BeLessThan(TimeSpan.FromSeconds(1));
     }
 
@@ -1014,7 +1540,8 @@ public sealed class BalanceRecalculationPostgresTests(ITestOutputHelper output)
 
     // As in Row, a positive amount is revenue and a negative one is spent.
     private static Dictionary<string, string> TransactionForm(Guid accountId, DateTime date, Guid? id = null,
-        decimal amount = -10m, double? no = null, string description = "Calculated transaction")
+        decimal amount = -10m, double? no = null, string description = "Calculated transaction",
+        decimal? increase = null)
     {
         var form = new Dictionary<string, string>
         {
@@ -1028,16 +1555,50 @@ public sealed class BalanceRecalculationPostgresTests(ITestOutputHelper output)
         // Form values are parsed with the current culture of the in-process host.
         if (no is { } number) form["No"] = number.ToString(CultureInfo.CurrentCulture);
         if (id is { } transactionId) form["Id"] = transactionId.ToString();
+        if (increase is { } raise) form["IncreaseCreditLimit"] = raise.ToString(CultureInfo.InvariantCulture);
         return form;
     }
 
     private static async Task<Guid> CreateTransactionAsync(BackendFinanceClient api, Guid accountId, DateTime date,
-        decimal amount = -10m, double? no = null) =>
+        decimal amount = -10m, double? no = null, decimal? increase = null) =>
         (await OkAsync(api.PostFormAsync(TransactionRoute,
-            TransactionForm(accountId, date, amount: amount, no: no)))).GetProperty("id").GetGuid();
+                TransactionForm(accountId, date, amount: amount, no: no, increase: increase))))
+            .GetProperty("id").GetGuid();
 
     private static Task PutTransactionAsync(BackendFinanceClient api, Guid id, Dictionary<string, string> form) =>
         OkAsync(api.PutFormAsync($"{TransactionRoute}/{id}", form));
+
+    // A null CreditLimit leaves the field out of the form.
+    private static Dictionary<string, string> AccountForm(string type, string? creditLimit, string initialBalance)
+    {
+        var form = new Dictionary<string, string>
+        {
+            ["Name"] = "Limit account", ["Type"] = type, ["Currency"] = "VND", ["InitialBalance"] = initialBalance,
+            ["InitDate"] = BackendFinanceClient.PastInitDate
+        };
+        if (creditLimit != null) form["CreditLimit"] = creditLimit;
+        return form;
+    }
+
+    private static async Task<Guid> CreateCardAsync(BackendFinanceClient api, string? creditLimit,
+        string initialBalance) =>
+        (await OkAsync(api.PostFormAsync(AccountRoute, AccountForm("CreditCard", creditLimit, initialBalance))))
+        .GetProperty("id").GetGuid();
+
+    private static Task PutCardAsync(BackendFinanceClient api, Guid id, string creditLimit, string initialBalance)
+    {
+        var form = AccountForm("CreditCard", creditLimit, initialBalance);
+        form["Id"] = id.ToString();
+        return OkAsync(api.PutFormAsync($"{AccountRoute}/{id}", form));
+    }
+
+    // Locks to the row with the version a client reads just before.
+    private static async Task LockToAsync(BackendFinanceClient api, Guid accountId, Guid transactionId)
+    {
+        var transaction = await OkAsync(api.GetAsync($"{TransactionRoute}/{transactionId}"));
+        await OkAsync(api.PostFormAsync($"{AccountRoute}/{accountId}/lock-balance/{transactionId}",
+            new Dictionary<string, string> { ["version"] = transaction.GetProperty("version").GetString()! }));
+    }
 
     // The body of a 200 answer, or an undefined element when it has none.
     private static async Task<JsonElement> OkAsync(Task<HttpResponseMessage> request)
@@ -1080,6 +1641,42 @@ public sealed class BalanceRecalculationPostgresTests(ITestOutputHelper output)
         var balances = await fixture.ReadAsync(database => database.Transactions.IgnoreQueryFilters().AsNoTracking()
             .Where(row => ids.Contains(row.Id)).ToDictionaryAsync(row => row.Id, row => row.Balance));
         return ids.Select(id => balances[id]).ToArray();
+    }
+
+    // The stored available limits of the rows, in the order of the ids.
+    private static async Task<decimal?[]> LimitsAsync(Thm3PostgresFixture fixture, params Guid[] ids)
+    {
+        var limits = await fixture.ReadAsync(database => database.Transactions.IgnoreQueryFilters().AsNoTracking()
+            .Where(row => ids.Contains(row.Id)).ToDictionaryAsync(row => row.Id, row => row.AvailableLimit));
+        return ids.Select(id => limits[id]).ToArray();
+    }
+
+    private static Task<decimal?> AccountLimitAsync(Thm3PostgresFixture fixture, Guid accountId) =>
+        fixture.ReadAsync(database => database.Accounts.IgnoreQueryFilters().AsNoTracking()
+            .Where(account => account.Id == accountId).Select(account => account.AvailableLimit).SingleAsync());
+
+    private static Task<List<Guid>> LockedRowsAsync(Thm3PostgresFixture fixture, Guid accountId) =>
+        fixture.ReadAsync(database => database.Transactions.IgnoreQueryFilters().AsNoTracking()
+            .Where(row => row.AccountId == accountId && row.IsBalanceLocked).Select(row => row.Id).ToListAsync());
+
+    // The same number on the card and on all its rows, as a client wrote it before the system computed it.
+    private static Task<int> StoreLimitsAsync(Thm3PostgresFixture fixture, Guid accountId, decimal available) =>
+        fixture.ExecuteSqlAsync("""
+            UPDATE accounts SET available_limit = @available WHERE id = @account;
+            UPDATE transactions SET available_limit = @available WHERE account_id = @account;
+            """, new NpgsqlParameter("account", accountId), new NpgsqlParameter("available", available));
+
+    // Marks a calculated account again, from its first row and already due.
+    private static async Task MarkAgainAsync(Thm3PostgresFixture fixture, TestClock clock, Guid accountId)
+    {
+        var due = clock.GetUtcNow().UtcDateTime.AddSeconds(-1);
+        (await fixture.ReadAsync(database => database.AccountBalanceStates.IgnoreQueryFilters()
+                .Where(state => state.AccountId == accountId)
+                .ExecuteUpdateAsync(setters => setters
+                    .SetProperty(state => state.Status, BalanceRecalculationStatus.Pending)
+                    .SetProperty(state => state.RecalculateFrom, (DateTime?)null)
+                    .SetProperty(state => state.DueAt, due))))
+            .Should().Be(1);
     }
 
     private static Task<decimal> CurrentBalanceAsync(Thm3PostgresFixture fixture, Guid accountId) =>

@@ -72,12 +72,27 @@ public class Transaction : UserOwnedEntity<Guid>
     public decimal? BalanceCompare { get; set; }
 
     /// <summary>
-    ///     Available limit (credit card only) (EN)<br />
-    ///     Số tiền khả dụng (chỉ áp dụng cho thẻ tín dụng) (VI)
+    ///     Available limit after the transaction, computed by the system for a credit card; on other account types it is
+    ///     the value sent by the client, which the system neither computes nor checks (EN)<br />
+    ///     Hạn mức khả dụng sau giao dịch, với thẻ tín dụng do hệ thống tính; với loại account khác là số client gửi, hệ
+    ///     thống không tính và không kiểm (VI)
     /// </summary>
     [Column(TypeName = "decimal(18,2)")]
-    [Range(0, double.MaxValue, ErrorMessage = "Available limit must be non-negative")]
     public decimal? AvailableLimit { get; set; }
+
+    /// <summary>
+    ///     Provisional available limit calculated by the user or the client (credit card only) (EN)<br />
+    ///     Hạn mức khả dụng tạm do người dùng hoặc client tự tính (chỉ áp dụng cho thẻ tín dụng) (VI)
+    /// </summary>
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? AvailableLimitManual { get; set; }
+
+    /// <summary>
+    ///     Available limit reported by the bank after the transaction (credit card only) (EN)<br />
+    ///     Hạn mức khả dụng ngân hàng báo sau giao dịch (chỉ áp dụng cho thẻ tín dụng) (VI)
+    /// </summary>
+    [Column(TypeName = "decimal(18,2)")]
+    public decimal? AvailableLimitBank { get; set; }
 
     /// <summary>
     ///     Available limit compared to app notification (credit card only) (EN)<br />
@@ -137,7 +152,6 @@ public class Transaction : UserOwnedEntity<Guid>
     ///     Hạn mức tín dụng tăng thêm (chỉ áp dụng cho thẻ tín dụng) (VI)
     /// </summary>
     [Column(TypeName = "decimal(18,2)")]
-    [Range(0, double.MaxValue, ErrorMessage = "Increased credit limit must be non-negative")]
     public decimal? IncreaseCreditLimit { get; set; }
 
     /// <summary>

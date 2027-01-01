@@ -64,6 +64,20 @@ public class TransactionUpdateRequest : BaseUpdateRequest<Guid>
     public decimal? AvailableLimit { get; set; }
 
     /// <summary>
+    ///     The provisional available limit calculated by the user or the client (optional). Omitted keeps the
+    ///     stored value. (EN)<br />
+    ///     Hạn mức khả dụng tạm do người dùng hoặc client tự tính (tùy chọn). Không gửi thì giữ số đang lưu. (VI)
+    /// </summary>
+    public decimal? AvailableLimitManual { get; set; }
+
+    /// <summary>
+    ///     The available limit the bank reports after the transaction (optional). Omitted keeps the stored
+    ///     value. (EN)<br />
+    ///     Hạn mức khả dụng ngân hàng báo sau giao dịch (tùy chọn). Không gửi thì giữ số đang lưu. (VI)
+    /// </summary>
+    public decimal? AvailableLimitBank { get; set; }
+
+    /// <summary>
     ///     The available credit limit before the transaction for comparison (optional). (EN)<br />
     ///     Hạn mức tín dụng khả dụng trước giao dịch để so sánh (tùy chọn). (VI)
     /// </summary>

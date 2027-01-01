@@ -51,6 +51,14 @@ public class AccountUpdateRequest : BaseUpdateRequest<Guid>
     public decimal? AvailableLimit { get; set; }
 
     /// <summary>
+    ///     The total credit limit at InitDate, from 0; with InitialBalance it must fit the storage limit. Omitted or empty
+    ///     keeps the stored value. (EN)<br />
+    ///     Hạn mức tín dụng tổng tại InitDate, từ 0; cộng InitialBalance phải trong giới hạn lưu. Không gửi hoặc gửi trống
+    ///     thì giữ số đang lưu. (VI)
+    /// </summary>
+    public decimal? CreditLimit { get; set; }
+
+    /// <summary>
     ///     The updated unique code identifier for account mapping (optional). (EN)<br/>
     ///     Mã định danh duy nhất được cập nhật cho ánh xạ tài khoản (tùy chọn). (VI)
     /// </summary>

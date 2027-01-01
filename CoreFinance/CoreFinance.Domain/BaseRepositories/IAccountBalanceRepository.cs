@@ -9,12 +9,16 @@ namespace CoreFinance.Domain.BaseRepositories;
 public interface IAccountBalanceRepository
 {
     /// <summary>
-    ///     (EN) Writes the running balance of the account in canonical order (date, No, Id) to its rows from
-    ///     <paramref name="from" /> on whose balance differs, and the total to the account. The sum always starts at the
+    ///     (EN) Writes the running balance of the account in canonical order (date, No, Id) to its unlocked rows from
+    ///     <paramref name="from" /> on that differ, and the total to the account. For a credit card it also writes
+    ///     AvailableLimit of those rows and of the account: CreditLimit plus the balance plus the IncreaseCreditLimit
+    ///     summed up to the row, empty without CreditLimit; other account types keep theirs. The sum always starts at the
     ///     first row; soft-deleted rows are left out. Call it inside a transaction that holds the account lock.<br />
-    ///     (VI) Ghi số dư lũy kế của account theo thứ tự chuẩn (ngày, No, Id) vào các dòng từ <paramref name="from" /> có
-    ///     số dư khác, và ghi tổng vào account. Tổng luôn cộng từ dòng đầu; dòng đã xóa mềm không được tính. Gọi trong
-    ///     transaction đang giữ khóa account.
+    ///     (VI) Ghi số dư lũy kế của account theo thứ tự chuẩn (ngày, No, Id) vào các dòng chưa khóa từ
+    ///     <paramref name="from" /> có số khác, và ghi tổng vào account. Với thẻ tín dụng còn ghi AvailableLimit của các
+    ///     dòng đó và của account: CreditLimit cộng số dư cộng tổng IncreaseCreditLimit tới dòng đó, để trống khi không có
+    ///     CreditLimit; account loại khác giữ nguyên số đang có. Tổng luôn cộng từ dòng đầu; dòng đã xóa mềm không được
+    ///     tính. Gọi trong transaction đang giữ khóa account.
     /// </summary>
     /// <param name="accountId">(EN) The account to calculate.<br />(VI) Account cần tính.</param>
     /// <param name="from">
@@ -23,6 +27,16 @@ public interface IAccountBalanceRepository
     /// </param>
     /// <param name="cancellationToken">(EN) Cancels the calculation.<br />(VI) Hủy việc tính.</param>
     Task RecalculateAsync(Guid accountId, DateTime? from, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    ///     (EN) Empties AvailableLimit of every transaction of the account, soft-deleted ones included, for an account
+    ///     that becomes or stops being a credit card. Call it inside a transaction that holds the account lock.<br />
+    ///     (VI) Để trống AvailableLimit của mọi giao dịch của account, kể cả dòng đã xóa mềm, cho account đổi sang hoặc
+    ///     khỏi thẻ tín dụng. Gọi trong transaction đang giữ khóa account.
+    /// </summary>
+    /// <param name="accountId">(EN) The account.<br />(VI) Account.</param>
+    /// <param name="cancellationToken">(EN) Cancels the write.<br />(VI) Hủy thao tác ghi.</param>
+    Task ClearAvailableLimitsAsync(Guid accountId, CancellationToken cancellationToken = default);
 
     /// <summary>
     ///     (EN) Reads the account and holds its row until the current transaction ends. Null when it cannot be reached.<br />

@@ -374,4 +374,66 @@ public class CreateTransactionRequestValidatorTests
         // Assert
         result.ShouldHaveValidationErrorFor(x => x.CategoryType);
     }
+
+    // ------------------------------------------------------------------ available limit inputs
+
+    /// <summary>
+    /// AvailableLimitManual and AvailableLimitBank are optional and accept negatives and both ends of decimal(18,2) (EN)<br />
+    /// AvailableLimitManual và AvailableLimitBank tùy chọn, nhận số âm và hai đầu miền decimal(18,2) (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(StorableBalances))]
+    public void Validator_Should_Accept_Manual_And_Bank_Limits_Within_The_Column_Range(decimal? limit)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.AvailableLimitManual = limit;
+        request.AvailableLimitBank = limit;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.ShouldNotHaveAnyValidationErrors();
+    }
+
+    /// <summary>
+    /// An AvailableLimitManual outside decimal(18,2) is the only error (EN)<br />
+    /// AvailableLimitManual ngoài miền decimal(18,2) là lỗi duy nhất (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UnstorableBalances))]
+    public void Validator_Should_Reject_AvailableLimitManual_Outside_The_Column_Range(decimal limit)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.AvailableLimitManual = limit;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().NotBeEmpty().And
+            .OnlyContain(error => error.PropertyName == nameof(request.AvailableLimitManual));
+    }
+
+    /// <summary>
+    /// An AvailableLimitBank outside decimal(18,2) is the only error (EN)<br />
+    /// AvailableLimitBank ngoài miền decimal(18,2) là lỗi duy nhất (VI)
+    /// </summary>
+    [Theory]
+    [MemberData(nameof(UnstorableBalances))]
+    public void Validator_Should_Reject_AvailableLimitBank_Outside_The_Column_Range(decimal limit)
+    {
+        // Arrange
+        var request = CreateValidRequest();
+        request.AvailableLimitBank = limit;
+
+        // Act
+        var result = _validator.TestValidate(request);
+
+        // Assert
+        result.Errors.Should().NotBeEmpty().And
+            .OnlyContain(error => error.PropertyName == nameof(request.AvailableLimitBank));
+    }
 }

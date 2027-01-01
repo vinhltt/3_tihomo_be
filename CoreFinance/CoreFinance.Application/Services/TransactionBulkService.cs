@@ -87,6 +87,12 @@ public class TransactionBulkService(
             }
         }
 
+        // The system computes AvailableLimit of a card. It is dropped after the hash, which covers the content as sent,
+        // and before the rows are validated.
+        if (account.Type == AccountType.CreditCard)
+            foreach (var row in request.Items.OfType<TransactionCreateRequest>())
+                row.AvailableLimit = null;
+
         // Checks against the state of the account come after the key lookup: a resend must not run them again.
         var rows = ValidateRows(request);
         EnsureNotBeforeInitDate(account, rows);
