@@ -96,13 +96,7 @@ ERL
    read -rs OLD; printf %s "$OLD" | docker exec -i "$MQ" rabbitmqctl authenticate_user tihomo; unset OLD
    ```
 
-   Nếu ra `Success` thì đổi trên broker:
-
-   ```bash
-   read -rs NEW; printf %s "$NEW" | docker exec -i "$MQ" rabbitmqctl change_password tihomo; unset NEW
-   ```
-
-   Chạy lại lệnh kiểm và gõ giá trị mới, phải thấy `Success`. Rồi sửa secret `RABBITMQ_PASSWORD` của môi trường thành cùng giá trị, deploy ngay mọi API (API giữ mật khẩu cũ không kết nối lại được) và gọi `ids`. Không cần deploy hạ tầng; message trong queue còn nguyên. Chỉ đổi secret thì broker giữ mật khẩu cũ, còn API nhận mật khẩu mới và bị từ chối (`ACCESS_REFUSED`).
+   Nếu ra `Success` thì làm theo mục "Đổi mật khẩu RabbitMQ" trong `docs/GITHUB_SECRETS_SETUP.md` ở repo gốc: đổi secret `RABBITMQ_PASSWORD` của môi trường, rồi deploy mọi API. Deploy API đặt mật khẩu `tihomo` trên broker theo secret, nên không đổi tay trên broker; chưa deploy API thì broker vẫn giữ mật khẩu cũ. Xong thì gọi `ids` và chạy lại lệnh kiểm với giá trị cũ, phải thấy `invalid credentials`. Không cần deploy hạ tầng; message trong queue còn nguyên.
 
 5. PostgreSQL còn đủ kết nối. CoreFinance ghi tối đa 64 lô cùng lúc, mỗi lô một kết nối, chung pool với HTTP (Npgsql mặc định 100). Xem `SHOW max_connections;` và trừ phần các service khác đang dùng. Connection string đặt `Maximum Pool Size` nhỏ thì lô phải chờ và thử lại, còn HTTP có thể trả 500 lúc hàng đợi dồn.
 
@@ -306,7 +300,7 @@ Message lỗi giữ nguyên dữ liệu tài chính và không tự hết hạn.
 
 ## Chuyển đổi lần đầu
 
-Làm một lần cho mỗi môi trường, **trước lần deploy hạ tầng đầu tiên có dòng `hostname: rabbitmq`** trong `docker-compose.infras.yml`. Riêng lần đó broker mới khởi động trống: message còn lại, queue và user tạo tay đều không sang theo. Từ lần sau chúng được giữ.
+Làm một lần cho mỗi môi trường, **trước lần deploy hạ tầng đầu tiên có dòng `hostname: rabbitmq`** trong `docker-compose.infras.yml`. Riêng lần đó broker mới khởi động trống: message còn lại, queue và user tạo tay đều không sang theo. Từ lần sau chúng được giữ. Môi trường từng chuyển đổi rồi quay lại bản cũ thì đọc thêm đoạn "Chuyển đổi lại" ở cuối phần này.
 
 "Deploy hạ tầng" là chạy `deploy-infrastructure-services.yml`, hoặc `deploy-orchestrator.yml` với `full-system`, `infrastructure-only`, hoặc `specific-services` có tên một service hạ tầng (`redis`, `rabbitmq`, `prometheus`, `grafana`, `loki`, `tempo`, `mailhog`, `nginx`).
 
@@ -356,28 +350,66 @@ Chỉ `ALL ZERO` là đi tiếp. `NOT ZERO`, báo lỗi hoặc không in gì đ�
 
    Công tắc ghi đang tắt thì CoreFinance chỉ đếm message rồi bỏ ([Tắt](#tắt-lùi)). Khi đó đừng `mq resend`: ghi lại `batch`, xóa, và để bên gửi gửi lại cùng `BatchId` sau khi bật.
 
-4. Ghi lại user tạo tay, vì broker mới chỉ có `tihomo`:
+4. Ghi lại những gì tạo tay, vì broker mới chỉ có `tihomo` và những gì API tự tạo. Hàm này bỏ qua queue, exchange và binding của API, và không in mật khẩu hay nội dung message:
 
    ```bash
-   docker exec "$MQ" rabbitmqctl -q list_users
-   docker exec "$MQ" rabbitmqctl -q list_permissions -p /
+   extras() {
+     docker exec "$MQ" rabbitmqctl -q list_users --no-table-headers | sed 's/^/user\t/'
+     docker exec "$MQ" rabbitmqctl -q list_vhosts --no-table-headers name | while IFS= read -r V; do
+       row() { while IFS= read -r L; do printf '%s\t%s\t%s\n' "$1" "$V" "$L"; done; }
+       printf 'vhost\t%s\n' "$V"
+       docker exec "$MQ" rabbitmqctl -q list_permissions -p "$V" --no-table-headers | row permission
+       docker exec "$MQ" rabbitmqctl -q list_exchanges -p "$V" --no-table-headers name type durable auto_delete internal arguments | row exchange
+       docker exec "$MQ" rabbitmqctl -q list_queues -p "$V" --no-table-headers name type durable auto_delete arguments | row queue
+       docker exec "$MQ" rabbitmqctl -q list_bindings -p "$V" --no-table-headers source_name destination_kind destination_name routing_key arguments | row binding
+       docker exec "$MQ" rabbitmqctl -q list_policies -p "$V" --no-table-headers | sed 's/^/policy\t/'
+     done | awk -F'\t' '
+       function api(n) { return $2 == "/" && n ~ /^(transaction-(data|batch)(_error|_skipped)?$|(CoreFinance|ExcelApi|MassTransit)[.:])/ }
+       $1 != "vhost" && $3 == "" { next }
+       $1 == "exchange" && ($3 ~ /^amq\./ || $5 == "false" || api($3)) { next }
+       $1 == "queue" && ($5 == "false" || api($3)) { next }
+       $1 == "binding" && api($3) && api($5) { next }
+       { print }'
+   }
+   extras | sort | tee ~/rabbitmq-extras.txt
    ```
 
-   Chỉ thấy `tihomo` thì không phải ghi gì. User khác thì ghi tên, tag và ba cột quyền.
+   Chỉ thấy đúng ba dòng này thì sang bước 5, và ở bước 8 cũng không phải tạo gì:
 
-5. Khớp mật khẩu. Gõ mật khẩu các API đang dùng khi lệnh chờ, phải thấy `Success`:
-
-   ```bash
-   read -rs NEW; printf %s "$NEW" | docker exec -i "$MQ" rabbitmqctl authenticate_user tihomo; unset NEW
+   ```text
+   permission  /  tihomo  .*  .*  .*
+   user  tihomo  [administrator]
+   vhost  /
    ```
 
-   Đặt secret `RABBITMQ_PASSWORD` của môi trường thành đúng giá trị đó, kể cả khi nghĩ nó đã đúng: GitHub không cho xem lại. Không còn biết mật khẩu thì đặt secret thành một giá trị mới; ở bước 6 cả broker mới và API đều lấy mật khẩu từ secret.
+   Thiếu một trong ba dòng, hoặc có dòng `Error`: lệnh chưa chạy đúng, đừng đi tiếp. Có thêm dòng khác thì giữ file `~/rabbitmq-extras.txt` cho bước 8, và chuẩn bị mật khẩu của từng user vì broker không cho xem lại. Các cột sau tên loại:
 
-6. Kiểm lại lần cuối. Phải thấy `ALL ZERO`; khác thì quay lại bước 3:
+   - `user`: tên, tag.
+   - `permission`: vhost, user, configure, write, read.
+   - `exchange`: vhost, tên, loại, durable, auto-delete, internal, tham số.
+   - `queue`: vhost, tên, loại, durable, auto-delete, tham số.
+   - `binding`: vhost, exchange nguồn, loại đích, đích, routing key, tham số.
+   - `policy`: vhost, tên, mẫu, áp cho, định nghĩa, độ ưu tiên.
+
+   Hàm không xem quyền theo topic, operator policy, giới hạn và metadata của vhost, giới hạn của user. Đã từng đặt tay thứ nào thì ghi riêng thứ đó.
+
+5. Không phải khớp mật khẩu `tihomo`. Sau chuyển đổi, nó là giá trị trong secret `RABBITMQ_PASSWORD` của môi trường. Nguồn ngoài dùng `tihomo` phải biết giá trị đó; không ai còn biết thì đặt secret thành giá trị mới trước bước 6.
+
+6. Kiểm lại lần cuối, ngay trước khi deploy:
 
    ```bash
+   docker inspect -f '{{.Name}} {{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$API"
+   docker exec "$MQ" rabbitmqctl -q list_connections user peer_host state
    check_zero
    ```
+
+   Chỉ deploy khi mọi `peer_host` là IP của CoreFinance **và** có `ALL ZERO`:
+
+   - Có IP khác: bên gửi đã nối lại, message nó gửi sau đó sẽ mất dù đang thấy `ALL ZERO`. Quay lại bước 2.
+   - Không có dòng kết nối nào: CoreFinance mất kết nối. Quay lại bước 2.
+   - Không thấy `ALL ZERO`: quay lại bước 3.
+
+   Môi trường cần người duyệt: workflow chờ duyệt nhiều lần. Chạy lại khối lệnh này ngay trước mỗi lần duyệt cho tới khi job hạ tầng bắt đầu; không đạt thì đừng duyệt.
 
    Deploy ngay sau đó: chạy `deploy-orchestrator.yml` với `full-system` trên đúng nhánh và môi trường, và bật `enable_cloudflared` nếu môi trường có tunnel. Nó deploy hạ tầng, rồi mọi API, rồi frontend. Phải deploy lại tất cả vì deploy hạ tầng xóa mọi container cùng project. Nếu nó dừng giữa chừng, sửa lỗi rồi chạy workflow riêng của phần còn thiếu, theo đúng thứ tự đó.
 
@@ -390,17 +422,58 @@ Chỉ `ALL ZERO` là đi tiếp. `NOT ZERO`, báo lỗi hoặc không in gì đ�
    ```
 
    - Phải thấy `rabbit@rabbitmq`. Vẫn là 12 ký tự hex thì nhánh vừa deploy chưa có bản sửa.
-   - Mỗi IP của CoreFinance và ExcelApi phải có dòng `tihomo … running`; chỉ hai API này nối tới broker. Thiếu thì xem `docker logs` của API đó. `ACCESS_REFUSED` là mật khẩu lệch: đổi theo mục 4 của [Điều kiện bật](#điều-kiện-bật).
+   - Mỗi IP của CoreFinance và ExcelApi phải có dòng `tihomo … running`; chỉ hai API này nối tới broker. Thiếu thì xem `docker logs` của API đó. `ACCESS_REFUSED` là mật khẩu lệch: chạy lại `deploy-backend-apis.yml` với `services` là `all`, tìm dòng `[OK] RabbitMQ password synced` trong log, rồi chạy lại khối lệnh trên. Log có `[ERROR]` thì xem mục "Đổi mật khẩu RabbitMQ" trong `docs/GITHUB_SECRETS_SETUP.md` ở repo gốc.
 
-8. Tạo lại từng user đã ghi ở bước 4 (gõ mật khẩu khi lệnh chờ), rồi báo nguồn ngoài gửi lại:
+8. Bước 4 chỉ có ba dòng thì chỉ cần báo nguồn ngoài gửi lại. Có dòng khác thì tạo lại chúng trước rồi mới báo. Chỉ tạo thứ có trong `~/rabbitmq-extras.txt`; queue của API thì API đã tự tạo ở bước 6.
+
+   Vhost, user và quyền (bỏ dòng đầu nếu vhost là `/`; user không có tag thì bỏ lệnh `set_user_tags`; gõ mật khẩu khi lệnh chờ):
 
    ```bash
-   read -rs NEW; printf %s "$NEW" | docker exec -i "$MQ" rabbitmqctl add_user <user>; unset NEW
-   docker exec "$MQ" rabbitmqctl set_user_tags <user> <tag>
-   docker exec "$MQ" rabbitmqctl set_permissions -p / <user> '<configure>' '<write>' '<read>'
+   docker exec "$MQ" rabbitmqctl add_vhost '<vhost>'
+   docker exec "$MQ" rabbitmqctl set_permissions -p '<vhost>' tihomo '.*' '.*' '.*'   # cần cho hàm adm dưới đây
+   read -rs NEW; printf %s "$NEW" | docker exec -i "$MQ" rabbitmqctl add_user '<user>'; unset NEW
+   docker exec "$MQ" rabbitmqctl set_user_tags '<user>' <tag>
+   docker exec "$MQ" rabbitmqctl set_permissions -p '<vhost>' '<user>' '<configure>' '<write>' '<read>'
    ```
 
+   Rồi exchange, queue, binding và policy, theo thứ tự đó. Hàm `adm` lấy mật khẩu từ container CoreFinance và không in ra; lệnh chạy được thì không in gì:
+
+   ```bash
+   adm() {
+     docker exec "$API" printenv RabbitMQ__Password | docker exec -i "$MQ" sh -c '
+       IFS= read -r RABBITMQADMIN_PASSWORD; export RABBITMQADMIN_PASSWORD RABBITMQADMIN_USERNAME=tihomo
+       rabbitmqadmin "$@"' sh "$@"
+   }
+   adm --vhost '<vhost>' exchanges declare --name '<tên>' --type <loại> --durable true --auto-delete <auto-delete> --arguments '{}'
+   adm --vhost '<vhost>' queues declare --name '<tên>' --type <loại> --durable true --auto-delete <auto-delete> --arguments '{}'
+   adm --vhost '<vhost>' bindings declare --source '<exchange nguồn>' --destination-type <loại đích> --destination '<đích>' --routing-key '<routing key>' --arguments '{}'
+   docker exec "$MQ" rabbitmqctl set_policy -p '<vhost>' --priority <độ ưu tiên> --apply-to <áp cho> '<tên>' '<mẫu>' '<định nghĩa>'
+   ```
+
+   - Tham số phải gõ lại thành JSON: `[{"x-max-length",1000},{"x-queue-type","classic"}]` thành `'{"x-max-length": 1000}'`. Bỏ `x-queue-type` vì đã có `--type`. Giá trị `[]` bên trong là chuỗi rỗng `""`.
+   - Binding có nguồn là exchange của API (`CoreFinance…:…`, `ExcelApi…:…`): API chỉ tạo exchange đó khi gửi message đầu tiên, chưa có thì lệnh báo 404. Tạo nó trước, với `--type fanout --durable true --auto-delete false`.
+   - Exchange có cột internal là `true`: `rabbitmqadmin` không tạo được, chủ của nó phải tự tạo.
+
+   So với bản đã ghi. Không in gì là đủ; dòng `<` là còn thiếu, dòng `>` là thừa:
+
+   ```bash
+   extras | sort | diff ~/rabbitmq-extras.txt -
+   ```
+
+   Thừa dòng quyền của `tihomo` ở vhost khác `/` thì gỡ: `docker exec "$MQ" rabbitmqctl clear_permissions -p '<vhost>' tihomo`.
+
 **Quay lại bản chưa có `hostname`:** broker lại khởi động trống, nên làm lại bước 2 tới 8 cho lần deploy đó. Ở bước 7, node khi ấy là `rabbit@` và 12 ký tự hex.
+
+**Chuyển đổi lại sau khi đã quay lại:** vẫn làm từ bước 1, nhưng lần này broker không khởi động trống. Nó mở lại dữ liệu `rabbit@rabbitmq` của lúc quay lại, gồm message, queue, user và mật khẩu khi đó. Mật khẩu `tihomo` được deploy API đặt lại theo secret. Sau bước 7, xem còn gì từ lần trước:
+
+```bash
+check_zero
+docker exec "$MQ" rabbitmqctl -q list_users
+```
+
+- `NOT ZERO`: đó là message cũ. Xử lý như bước 3, đừng xóa khi chưa biết của ai. Message cũ ở `transaction-data` thì CoreFinance tự lấy ra xử lý ngay khi nối lại.
+- User không còn dùng: `docker exec "$MQ" rabbitmqctl delete_user '<user>'`. User còn dùng thì giữ mật khẩu của lúc đó, đã đổi sau này thì đổi lại: `read -rs NEW; printf %s "$NEW" | docker exec -i "$MQ" rabbitmqctl change_password '<user>'; unset NEW`.
+- Ở bước 8, chạy lệnh `diff` trước và chỉ tạo các dòng `<`.
 
 ### Tự kiểm trên development
 
@@ -459,7 +532,7 @@ Mỗi lần deploy hạ tầng trước khi chuyển đổi để lại một th
 
 ## Giới hạn cần biết
 
-- **Broker giữ dữ liệu qua các lần deploy hạ tầng** sau khi đã [chuyển đổi](#chuyển-đổi-lần-đầu): queue bền, message lưu bền (gồm hàng lỗi), user và mật khẩu. Message không lưu bền hoặc nằm ở queue tạm vẫn mất khi broker dừng.
+- **Broker giữ dữ liệu qua các lần deploy hạ tầng** sau khi đã [chuyển đổi](#chuyển-đổi-lần-đầu): queue bền, message lưu bền (gồm hàng lỗi), user và mật khẩu. Riêng mật khẩu `tihomo` được đặt lại theo secret ở mỗi lần deploy API. Message không lưu bền hoặc nằm ở queue tạm vẫn mất khi broker dừng.
 - **Deploy hạ tầng xóa mọi container cùng project**, gồm API và frontend. Deploy lại chúng rồi gọi `ids`.
 - **Đổi phiên bản broker là chạy bản mới trên dữ liệu đang có.** Xem hướng dẫn nâng cấp của RabbitMQ trước: 3.12 không lên thẳng 4 được, và có thể không lùi lại được.
 - **`deploy-frontend-ghcr.yml` chạy `docker volume prune -f`.** Từ Docker Engine 23, lệnh này chỉ xóa volume ẩn danh, không đụng `rabbitmq_data`. Bản cũ hơn có thể xóa `rabbitmq_data` khi broker không có container. Xem phiên bản bằng `docker version --format '{{.Server.Version}}'`; dưới 23 thì chỉ chạy workflow đó khi broker đang chạy.
