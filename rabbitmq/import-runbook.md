@@ -227,7 +227,7 @@ Dòng đầu là ID, header `MT-Fault-Timestamp` và header `MT-Fault-Message` (
 |---|---|---|
 | `invalid_request` | Thiếu trường, 0 hoặc hơn 500 dòng, dòng sai | Bên gửi sửa và gửi message mới, dùng lại `BatchId` được; xóa message lỗi |
 | `account_not_found` | Account không có, đã xóa hoặc của owner khác | Sửa account rồi gửi lại, hoặc bên gửi sửa `AccountId` và xóa message lỗi |
-| `transaction_before_init_date` | Dòng trước ngày khởi tạo của account | Sửa ngày khởi tạo rồi gửi lại, hoặc bên gửi bỏ các dòng đó và xóa message lỗi |
+| `transaction_before_init_date` | Dòng trước ngày khởi tạo của account | Sửa ngày khởi tạo rồi gửi lại, hoặc bên gửi bỏ các dòng đó và xóa message lỗi. Sửa ngày bị từ chối 409 `account_has_locked_transactions` nghĩa là account còn dòng đã khóa số dư: ghi lại dòng khóa cuối cùng, mở khóa **toàn bộ** (bước 2 và 3 của [Mở khóa số dư rồi gửi lại](#mở-khóa-số-dư-rồi-gửi-lại)), sửa ngày, gửi lại, rồi khóa lại như bước 5. Chỉ dời mốc khóa về trước thì vẫn bị 409 |
 | `idempotency_key_reused` | `BatchId` đã ghi với nội dung hoặc account khác | Gửi lại không giúp gì. Xóa; muốn nhập thật thì tải lên như file mới |
 | `transaction_balance_locked` | Dòng nằm trong đoạn đã khóa số dư | [Mở khóa số dư rồi gửi lại](#mở-khóa-số-dư-rồi-gửi-lại), hoặc bên gửi bỏ các dòng đó và xóa message lỗi. Không có vị trí dòng khi trigger của database từ chối: tự so ngày của lô với mốc khóa |
 | `account_busy` | Thao tác khác giữ account qua cả 6 lần thử (không phải khóa số dư) | Gửi lại |
@@ -303,10 +303,22 @@ Mở khóa làm các dòng sau mốc mới sửa được và số dư của ch�
 
 ### Xóa
 
-Xóa một message, hoặc mọi message sau khi đã xem hết. Không lấy lại được:
+Không lấy lại được. Xóa từng message đã xem:
 
 ```bash
 mq delete <ID>
+```
+
+Xóa cả hàng lỗi thì mất luôn message lỗi vừa vào sau lần xem cuối. Chỉ làm khi đã dừng bên gửi và `transaction-data` về 0 ở cả hai cột chờ và đang xử lý. Xem lại ngay trước khi xóa:
+
+```bash
+docker exec "$MQ" rabbitmqctl -q list_queues name messages_ready messages_unacknowledged | grep transaction-data
+mq list
+```
+
+Mọi message trong danh sách đều xóa được thì mới chạy:
+
+```bash
 docker exec "$MQ" rabbitmqctl purge_queue transaction-data_error
 ```
 
