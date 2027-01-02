@@ -52,9 +52,7 @@ builder.Services.AddRecurringGeneration(builder.Configuration);
 builder.Services.AddBalanceRecalculation(builder.Configuration);
 
 // Writes queue imports as transactions; off unless ImportPersistence:Enabled is set
-builder.Services.Configure<ImportPersistenceSettings>(
-    builder.Configuration.GetSection(ImportPersistenceSettings.SectionName));
-builder.Services.AddSingleton<ImportBatchProcessor>();
+builder.Services.AddImportPersistence(builder.Configuration);
 
 // Add MassTransit for message consumption
 builder.Services.AddMassTransit(x =>

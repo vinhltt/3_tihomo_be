@@ -1,17 +1,22 @@
 using System.Net;
+using CoreFinance.Api.Configuration;
 using CoreFinance.Api.Tests.Helpers;
 using CoreFinance.Contracts.Messages;
 using MassTransit;
 using MassTransit.Testing;
 using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Options;
 
 namespace CoreFinance.Api.Tests.Integration;
 
 /// <summary>
 ///     (EN) Release gate before the import consumer writes real data: the test publish endpoint exists only in
-///     Development and the host has no default broker password. Needs no database and no broker.<br />
-///     (VI) Cổng phát hành trước khi consumer import ghi dữ liệu thật: endpoint gửi message thử chỉ tồn tại ở Development
-///     và host không có mật khẩu broker mặc định. Không cần database và broker.
+///     Development, the host has no default broker password, and it does not start when the import switch is not a
+///     boolean. Needs no database and no broker.<br />
+///     (VI) Cổng phát hành trước khi consumer import ghi dữ liệu thật: endpoint gửi message thử chỉ tồn tại ở Development,
+///     host không có mật khẩu broker mặc định và không khởi động khi công tắc ghi import không phải boolean. Không cần
+///     database và broker.
 /// </summary>
 [Trait("Category", "Characterization")]
 public class BrokerReleaseGateTests
@@ -19,6 +24,7 @@ public class BrokerReleaseGateTests
     private const string PublishPath = "/api/test/publish-test-message";
     private const string PasswordKey = "RabbitMQ:Password";
     private const string TestPassword = "test-broker-password";
+    private const string ImportSwitchKey = "ImportPersistence:Enabled";
 
     /// <summary>
     ///     (EN) In Production and Docker the test publish endpoint answers 404 and publishes no upload message.<br />
@@ -140,6 +146,59 @@ public class BrokerReleaseGateTests
         start.Should().NotThrow();
     }
 
+    /// <summary>
+    ///     (EN) With the import switch set to yes, 1 or the empty string, the host start fails with an error that names the
+    ///     setting, and no hosted service has started.<br />
+    ///     (VI) Khi công tắc ghi import là yes, 1 hoặc chuỗi rỗng, host không khởi động, lỗi nêu tên cấu hình và chưa hosted
+    ///     service nào được start.
+    /// </summary>
+    [Theory]
+    [InlineData("yes")]
+    [InlineData("1")]
+    [InlineData("")]
+    public async Task HostStartup_ShouldFailBeforeHostedServices_WhenImportSwitchIsNotBoolean(string value)
+    {
+        // Arrange
+        var marker = new StartMarker();
+        await using var host = CreateImportSwitchHost(value, marker);
+
+        // Act
+        Action start = () =>
+        {
+            using var client = host.CreateClient();
+        };
+
+        // Assert
+        start.Should().Throw<Exception>().Which.ToString().Should().Contain(ImportSwitchKey);
+        marker.Started.Should().BeFalse();
+    }
+
+    /// <summary>
+    ///     (EN) The host starts with the import switch off when it is not set or is false, and on when it is true, TRUE or
+    ///     true with surrounding spaces.<br />
+    ///     (VI) Host khởi động với công tắc ghi import tắt khi không đặt hoặc là false, và bật khi là true, TRUE hoặc true
+    ///     thừa khoảng trắng.
+    /// </summary>
+    [Theory]
+    [InlineData(null, false)]
+    [InlineData("true", true)]
+    [InlineData("TRUE", true)]
+    [InlineData(" true ", true)]
+    [InlineData("false", false)]
+    public async Task HostStartup_ShouldReadImportSwitch_WhenValidOrNotSet(string? value, bool expected)
+    {
+        // Arrange
+        var marker = new StartMarker();
+        await using var host = CreateImportSwitchHost(value, marker);
+
+        // Act
+        using var client = host.CreateClient();
+
+        // Assert
+        marker.Started.Should().BeTrue();
+        host.Services.GetRequiredService<IOptions<ImportPersistenceSettings>>().Value.Enabled.Should().Be(expected);
+    }
+
     // The in-memory source is added last, so it hides any password from appsettings files or environment variables.
     // A null value there reads as a missing setting.
     private static WebApplicationFactory<Program> CreateRabbitMqHost(string? password) =>
@@ -153,6 +212,20 @@ public class BrokerReleaseGateTests
                 harness.SetTestTimeouts(testInactivityTimeout: TimeSpan.FromSeconds(2)));
             LeaveBusToTheTest(services);
         }));
+
+    // A null value leaves the switch as appsettings.json has it. The marker is registered before every other hosted
+    // service, so it starts first: a switch that is checked only once hosted services start cannot leave it unstarted.
+    private static WebApplicationFactory<Program> CreateImportSwitchHost(string? value, StartMarker marker) =>
+        CreateRabbitMqHost(TestPassword).WithWebHostBuilder(builder =>
+        {
+            if (value != null)
+                builder.UseSetting(ImportSwitchKey, value);
+            builder.ConfigureTestServices(services =>
+            {
+                LeaveBusToTheTest(services);
+                services.Insert(0, ServiceDescriptor.Singleton<IHostedService>(marker));
+            });
+        });
 
     // WebApplicationFactory stops a host twice at the same time: its own dispose, and Program's app.RunAsync() reacting
     // to the same shutdown. Both calls can then stop the bus together, and MassTransit throws from
@@ -184,5 +257,18 @@ public class BrokerReleaseGateTests
         bus.Address.Scheme.Should().Be("loopback", "the harness must replace the RabbitMQ transport");
         await bus.StartAsync();
         return bus;
+    }
+
+    private sealed class StartMarker : IHostedService
+    {
+        public bool Started { get; private set; }
+
+        public Task StartAsync(CancellationToken cancellationToken)
+        {
+            Started = true;
+            return Task.CompletedTask;
+        }
+
+        public Task StopAsync(CancellationToken cancellationToken) => Task.CompletedTask;
     }
 }

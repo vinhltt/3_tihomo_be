@@ -149,6 +149,16 @@ ERL
    ids; docker exec "$API" printenv ImportPersistence__Enabled
    ```
 
+   Chỉ `true` và `false` hợp lệ. Giá trị khác, như `yes` hoặc `1`, làm cả CoreFinance không khởi động được, kể cả HTTP. Message nằm lại trong `transaction-data`, không vào hàng lỗi.
+
+   Dấu hiệu: lệnh trên báo `is restarting` hoặc in ra giá trị sai. Workflow vẫn có thể báo thành công. Xem log, phải thấy tên khóa `ImportPersistence:Enabled` (chính là `ImportPersistence__Enabled`):
+
+   ```bash
+   docker compose -f docker-compose.services.yml logs --tail 50 corefinance-api
+   ```
+
+   Cách sửa: chạy lại `gh variable set` ở trên với `true` hoặc `false`, rồi chạy lại workflow. Message đang chờ được xử lý theo giá trị mới: với `false`, chúng bị lấy khỏi queue và chỉ được đếm, không được ghi.
+
 4. Gửi một sao kê nhỏ. Message đã gửi ở bước 2 chưa được ghi, nên gửi lại nó với cùng `BatchId` là được.
 5. So với sao kê, trên database CoreFinance, rồi so số dư trên màn hình account (tính lại sau khoảng 10 giây):
 
